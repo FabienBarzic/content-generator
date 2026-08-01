@@ -1,0 +1,67 @@
+[project]
+name = "content-generator-backend"
+version = "0.1.0"
+description = "Backend API et jobs du generateur de contenu marketing IA"
+requires-python = ">=3.11"
+
+# Un seul package Python pour l'API et les jobs : les jobs d'orchestration
+# manipulent les memes modeles SQLAlchemy et la meme interface LLM que le
+# backend (DRY, cf. specs/components/17-pratiques-ingenierie.md#dry).
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0",
+    "alembic>=1.14",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "psycopg[binary]>=3.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    # Requis par starlette.testclient, qui deprecie httpx 1.x.
+    "httpx2",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint.isort]
+# Le repertoire `alembic/` du projet masque le paquet installe du meme nom :
+# sans cela, isort classerait les imports Alembic en first-party.
+known-third-party = ["alembic"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # bugbear
+    "SIM", # simplify
+]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Les modules de migration Alembic sont generes et non typables utilement.
+module = "alembic.versions.*"
+ignore_errors = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
