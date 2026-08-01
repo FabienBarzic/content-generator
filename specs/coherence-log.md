@@ -19,6 +19,65 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-01 — Jalon 1 : implémentation du schéma, deux tables ajoutées
+
+**Déclencheur** : implémentation de `09-stockage.md` (jalon 1). Trois écarts
+entre la spec et ce que l'implémentation exige réellement.
+
+**Ajout de `one_time_tokens`** : `13-auth-multi-tenant.md#reinitialisation-de-mot-de-passe`
+exige un lien de réinitialisation « à usage unique » et
+`14-configuration-secrets.md#tokens-oauth-linkedin-twitter-x` un `state` OAuth
+« à usage unique », sans qu'aucune table ne permette de constater qu'un jeton a
+déjà servi. Un jeton signé sans stockage ne suffit pas : il reste rejouable
+jusqu'à expiration. Arbitré avec l'utilisateur avant implémentation, puis
+documenté en `09-stockage.md` §5.19.
+
+**Ajout de `rate_limit_counters`** : `11-backend-api.md#principes` impose un
+rate limiting sur toute l'API et `13-auth-multi-tenant.md#securite-complementaire`
+un verrouillage progressif, alors que le backend tourne sur Serverless
+Containers multi-instances — un compteur en mémoire de process y serait
+inopérant. Option retenue : compteurs en PostgreSQL, pour ne pas ajouter de
+brique d'infrastructure absente du tableau de `15-deploiement.md`. Documenté en
+§5.20.
+
+**Incohérence interne corrigée** : `article_sources` était détaillée en §5.12 et
+référencée par `03-generation-article.md#contrat-de-sortie`, mais **absente de
+la liste des domaines** de #vue-d-ensemble-des-domaines-de-tables. Ajoutée au
+domaine 5. Aucun impact fonctionnel — la table était bien spécifiée — mais la
+liste des domaines n'était pas un inventaire fiable, ce qu'on pouvait croire.
+
+**Index unique partiel documenté** : `03-generation-article.md#un-seul-prompt-actif-a-la-fois`
+posait la règle « une seule version active par composant » sans dire par quel
+mécanisme elle tient. L'implémentation la porte par un index unique partiel
+`UNIQUE (component) WHERE is_active`, désormais listé dans
+#index-recommandes — une garantie applicative seule ne résisterait pas à une
+écriture concurrente. Même famille de trou que celui relevé sur le workflow Git
+(un principe sans son mécanisme, cf. `meta.md`).
+
+**Pièges techniques rencontrés, documentés dans le code** :
+1. `sa.Enum(MonEnum)` persiste par défaut le **nom** du membre Python
+   (`PENDING`) et non sa valeur (`pending`) — le schéma livré aurait divergé de
+   la spec sans `values_callable`. Un test dédié vérifie la valeur réellement
+   stockée en base.
+2. `metadata` est un attribut réservé par SQLAlchemy (`Base.metadata`) :
+   l'attribut Python de `audit_log` et `one_time_tokens` est renommé, la
+   colonne garde le nom de la spec. Un test vérifie le nom de colonne livré.
+3. Alembic ne génère pas la suppression des types ENUM PostgreSQL : sans
+   `DROP TYPE` ajoutés manuellement, un `downgrade base` suivi d'un
+   `upgrade head` échouait. Détecté en exécutant l'aller-retour **deux fois**,
+   pas une seule — une seule passe ne révèle pas le défaut.
+
+**Vérifié** : 20 tables créées, les 7 types ENUM avec leurs valeurs exactes, les
+10 index de #index-recommandes, double aller-retour `upgrade`/`downgrade`,
+`alembic check` sans dérive entre modèles et migration, 23 tests, ruff, mypy
+strict.
+
+**Note de conception** : aucune `relationship()` SQLAlchemy n'est déclarée à ce
+stade. Le jalon pose le schéma ; les traversées ORM seront ajoutées quand un
+composant en aura besoin, plutôt que par anticipation.
+
+---
+
 ### 2026-08-01 — Workflow Git : interdiction du commit direct sur la branche principale
 
 **Déclencheur** : l'utilisateur constate, pendant l'implémentation du jalon 0,
