@@ -111,7 +111,57 @@ une page ou une feature. Bénéfices : un changement de bibliothèque ou de
 thème ne touche qu'un seul point, et le style centralisé (#css-centralise) reste
 appliqué de façon cohérente même sur des primitives externes.
 
-## 5. Qualité continue (CI) {#qualite-continue-ci}
+## 5. Workflow Git {#workflow-git}
+
+### 5.1 Jamais de commit direct sur la branche principale {#jamais-de-commit-direct-sur-la-branche-principale}
+
+Toute modification — code, specs, outillage — passe par une **branche dédiée
+puis une pull request**. La branche principale (`master`) n'accepte que des
+merges de PR dont toutes les gates de #qualite-continue-ci sont vertes.
+
+Cette règle n'est pas une préférence de style : sans elle, les gates décrites
+en #qualite-continue-ci ne protègent rien. Elles sont définies comme des
+vérifications **avant merge**, ce qui présuppose qu'un merge existe. Un commit
+poussé directement sur `master` n'a, par construction, aucune vérification qui
+s'exécute avant que le code ne soit sur la branche principale. Le risque est
+aggravé par `15-deploiement.md#ci-cd`, où la fusion vers la branche principale
+**déclenche le déploiement** : un commit direct met en production du code dont
+ni le lint, ni le typage, ni les tests, ni les migrations n'ont été vérifiés.
+
+**Mise en œuvre** : activer la protection de branche sur `master` côté forge
+(PR obligatoire, gates requises), pour que la règle soit tenue par l'outil et
+non par la seule discipline — une règle qui ne dépend que de la vigilance
+humaine finit toujours par être contournée un jour de urgence.
+
+### 5.2 Nommage des branches {#nommage-des-branches}
+
+Format : `<type>/<slug-court-en-kebab-case>`.
+
+| Type | Usage | Exemple |
+|---|---|---|
+| `jalon` | Un jalon du plan d'implémentation | `jalon/00-socle`, `jalon/01-stockage` |
+| `feat` | Fonctionnalité hors découpage en jalons | `feat/export-csv` |
+| `fix` | Correction de bug | `fix/refresh-token-rotation` |
+| `spec` | Modification des specs seules, sans code | `spec/nommage-branches` |
+| `chore` | Outillage, CI, dépendances | `chore/bump-fastapi` |
+
+Deux conventions à respecter :
+- **Numéros de jalon sur deux chiffres** (`00`, `01`, ... `11`) : sans cela
+  l'ordre alphabétique des branches place `jalon/10` avant `jalon/2`, ce qui
+  rend la liste illisible dès qu'il y a plus de dix jalons.
+- **Slug en français**, cohérent avec la langue des specs et des noms de
+  jalons. Les branches ne sont pas des identifiants de code : la convention
+  « identifiants techniques en anglais » de `meta.md` ne s'y applique pas.
+
+### 5.3 Une branche = une unité livrable {#une-branche-une-unite-livrable}
+
+Une branche porte un jalon complet, ou une correction, ou une évolution de
+specs — pas plusieurs à la fois. Le critère : la PR doit rester relisible d'une
+traite. Mélanger le socle d'outillage et le schéma de données dans une même
+branche produit un diff que personne ne relit réellement, ce qui annule le
+bénéfice de la revue autant que l'absence de PR.
+
+## 6. Qualité continue (CI) {#qualite-continue-ci}
 
 Le détail des étapes de pipeline (lint, typecheck, tests, migrations) est
 spécifié dans `15-deploiement.md` — ce composant n'en reprend pas le détail,
@@ -120,18 +170,20 @@ merge**, y compris les tests E2E sur les parcours critiques (#tests-end-to-end-p
 au minimum de façon régulière si leur durée ne permet pas de les inclure à
 chaque commit.
 
-## 6. Interfaces avec les autres composants {#interfaces-avec-les-autres-composants}
+## 7. Interfaces avec les autres composants {#interfaces-avec-les-autres-composants}
 
 - **`03-generation-article.md`** : l'interface d'abstraction LLM doit être
   mockable (#interface-llm-mockable).
 - **`09-stockage.md`** : exemples de centralisation déjà appliqués (#dry).
 - **`11-backend-api.md`** : schéma OpenAPI comme contrat de référence (#dry).
 - **`12-frontend-web.md`** : CSS centralisé, composants, wrapping (#architecture-frontend).
-- **`15-deploiement.md`** : détail des gates CI (#qualite-continue-ci).
+- **`15-deploiement.md`** : détail des gates CI (#qualite-continue-ci) ; la
+  fusion vers la branche principale y déclenche le déploiement, ce qui fonde la
+  règle de branche de #jamais-de-commit-direct-sur-la-branche-principale.
 - **`16-securite-transverse.md`** : tests d'isolation multi-tenant comme
   vérification du principe déjà posé (#tests-d-isolation-multi-tenant).
 
-## 7. Évolution future (hors v1) {#evolution-future-hors-v1}
+## 8. Évolution future (hors v1) {#evolution-future-hors-v1}
 
 - Tests de mutation pour évaluer la qualité réelle de la couverture, au-delà
   du pourcentage de lignes couvertes.

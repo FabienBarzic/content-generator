@@ -19,6 +19,77 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-01 — Workflow Git : interdiction du commit direct sur la branche principale
+
+**Déclencheur** : l'utilisateur constate, pendant l'implémentation du jalon 0,
+que le travail se fait directement sur `master`, et demande d'inscrire la règle
+dans les specs ainsi qu'une convention de nommage de branches.
+
+**Trou de spec confirmé** : le corpus posait déjà des gates de qualité
+« **avant merge**, aucune optionnelle » (`17-pratiques-ingenierie.md#qualite-continue-ci`)
+et un déploiement « déclenché sur **fusion** vers la branche principale »
+(`15-deploiement.md#ci-cd`) — deux formulations qui présupposent branches et
+pull requests, sans que la règle correspondante n'ait jamais été énoncée.
+L'implémentation a immédiatement révélé la conséquence pratique : le workflow
+GitHub Actions rédigé au jalon 0 se déclenche sur `pull_request`, donc ne
+partait jamais tant que tout atterrissait directement sur `master`. Les gates
+étaient écrites mais inopérantes.
+
+**Nature de l'omission** : cas d'école du piège documenté dans `meta.md` sous
+« un principe énoncé sans son mécanisme concret » — le principe existait
+(« gates avant merge ») sans ce qui le rend applicable (qui crée une branche,
+quand, sous quel nom).
+Ni le grep de contradiction ni la vérification de numérotation ne pouvaient le
+détecter : aucun fichier ne se contredisait, il manquait simplement une brique.
+
+**Action** : nouvelle section `17-pratiques-ingenierie.md#workflow-git` (§5,
+insérée avant « Qualité continue (CI) » car la règle de branche est ce qui
+donne un sens au mot « merge »), portant trois sous-sections :
+- #jamais-de-commit-direct-sur-la-branche-principale — la règle et sa
+  justification par le déploiement automatique, plus la recommandation
+  d'activer la protection de branche côté forge pour que la contrainte soit
+  tenue par l'outil et non par la discipline ;
+- #nommage-des-branches — format `<type>/<slug>` avec cinq types (`jalon`,
+  `feat`, `fix`, `spec`, `chore`), numéros de jalon sur deux chiffres pour que
+  l'ordre alphabétique reste lisible au-delà de dix jalons ;
+- #une-branche-une-unite-livrable — granularité, pour qu'une PR reste
+  relisible d'une traite.
+
+**Référence réciproque ajoutée** : `15-deploiement.md#ci-cd` pointe désormais
+vers la nouvelle règle, et l'entrée `15-deploiement.md` de la section
+Interfaces de `17-pratiques-ingenierie.md` explicite le lien dans l'autre sens.
+
+**Renumérotation** : sections 5, 6, 7 de `17-pratiques-ingenierie.md` décalées
+en 6, 7, 8. Aucune référence croisée cassée — la convention d'ancres stables
+(`meta.md`, « Référencer par ancre stable, jamais par numéro de section ») a
+joué son rôle : les 17 références au fichier recensées dans
+le dépôt (specs, `CLAUDE.md`, `README.md` et code du backend) utilisent toutes
+un slug, aucune un numéro.
+
+**Vérifié** : numérotation continue de `17-pratiques-ingenierie.md` (sections 1
+à 8, sous-sections 3.1–3.6, 4.1–4.3, 5.1–5.3) ; relecture du bloc édité dans
+`15-deploiement.md` après reformatage du retour à la ligne.
+
+**Répercussion dans `CLAUDE.md`** : nouvelle section « Workflow Git » (§5,
+sections 5 et 6 décalées en 6 et 7), en résumé opérationnel renvoyant à
+#workflow-git pour le détail — même traitement que la stratégie de tests, déjà
+résumée là-bas. Sans cette répercussion la règle resterait invisible des
+sessions d'implémentation, qui lisent `CLAUDE.md` avant les specs.
+
+**Protection de branche activée** : ruleset GitHub sur `master` — pull request
+obligatoire, check `Backend` requis. La règle est désormais tenue par l'outil
+et non par la discipline, comme l'exige
+#jamais-de-commit-direct-sur-la-branche-principale.
+
+**Conséquence à retenir pour la suite** : le check `Backend` étant requis, une
+PR sur laquelle il ne s'exécute pas ne peut plus être mergée. Ne jamais ajouter
+de filtre `paths`/`paths-ignore` au workflow CI (par exemple pour éviter de
+lancer les tests sur une PR de documentation) sans prévoir un job de
+substitution portant le même nom — sinon toute PR filtrée reste bloquée
+indéfiniment, en attente d'un check qui ne viendra pas.
+
+---
+
 ### 2026-07-31 — Parcours UX des écrans critiques + wireframe revue humaine
 
 **Déclencheur** : l'utilisateur constate l'absence d'identité graphique et de

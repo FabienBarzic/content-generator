@@ -36,10 +36,12 @@ qu'un run est exécuté **par utilisateur**. Mécanisme retenu :
 
 ## 4. CI/CD {#ci-cd}
 
-- Pipeline déclenché sur fusion vers la branche principale : build des images
-  Docker (backend, frontend, job d'orchestration, job de mesure), push vers
-  Container Registry, déploiement des Serverless Containers/Jobs via CLI ou
-  Terraform Scaleway.
+- Pipeline déclenché sur fusion vers la branche principale — jamais de commit
+  direct sur celle-ci, cf.
+  `17-pratiques-ingenierie.md#jamais-de-commit-direct-sur-la-branche-principale` :
+  build des images Docker (backend, frontend, job d'orchestration, job de
+  mesure), push vers Container Registry, déploiement des Serverless
+  Containers/Jobs via CLI ou Terraform Scaleway.
 - **Gates de qualité avant merge, aucune optionnelle** : lint et formatage
   (ruff/black backend, eslint/prettier frontend), vérification de type
   (mypy strict, TypeScript strict), tests unitaires et d'intégration (sur
