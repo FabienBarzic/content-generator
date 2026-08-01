@@ -1,0 +1,28 @@
+# Environnement de développement local.
+# La base de production est une Managed Database for PostgreSQL Scaleway
+# (cf. specs/components/15-deploiement.md#composants-d-infrastructure-scaleway) —
+# ce fichier ne sert qu'au développement et aux tests locaux.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: content_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: app_dev
+    ports:
+      # 5433 et non 5432 : une installation PostgreSQL native tourne deja sur
+      # le port standard de cette machine, et masquerait le container.
+      # Doit rester aligne sur DATABASE_URL dans .env.example.
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d app_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:

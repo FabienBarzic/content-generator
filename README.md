@@ -1,7 +1,8 @@
 # Générateur de contenu marketing IA
 
-Ce dépôt est encore au stade des spécifications — l'implémentation n'a pas
-commencé.
+Implémentation en cours. Le jalon 0 (environnement de développement local,
+migrations, harnais de tests, CI) est posé ; le schéma de données arrive au
+jalon 1.
 
 ## Pour reprendre ce projet
 
@@ -12,5 +13,65 @@ commencé.
 
 ## Développement local
 
-Copier `.env.example` en `.env` et renseigner les clés nécessaires (voir les
-commentaires dans le fichier). Ne jamais committer `.env`.
+### Prérequis
+
+- Docker (base PostgreSQL locale)
+- [uv](https://docs.astral.sh/uv/) (dépendances Python)
+- Python 3.11+
+
+### Démarrage
+
+```bash
+# 1. Configuration — ne jamais committer .env
+cp .env.example .env
+
+# 2. Base de données
+docker compose up -d
+
+# 3. Dépendances backend
+cd backend
+uv sync
+
+# 4. Migrations
+uv run alembic upgrade head
+
+# 5. API
+uv run uvicorn app.main:app --reload
+```
+
+`GET http://localhost:8000/health` doit répondre
+`{"status": "ok", "database": "ok"}`. Le schéma OpenAPI — contrat de référence
+du frontend — est servi sur `/openapi.json`, la documentation interactive sur
+`/docs`.
+
+### Qualité
+
+Les mêmes commandes que la CI, à lancer depuis `backend/` :
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy --strict app
+uv run pytest
+```
+
+Aucune de ces vérifications n'est optionnelle avant merge
+(`specs/components/15-deploiement.md#ci-cd`).
+
+Les tests créent, migrent et détruisent leur propre base
+(`app_dev_test`) à chaque exécution : les migrations Alembic sont donc
+vérifiées par la suite de tests elle-même, pas seulement au déploiement.
+
+## Structure
+
+```
+backend/
+  app/          modèles, logique métier, API et jobs — un seul package
+  alembic/      migrations de schéma
+  tests/        harnais + tests
+specs/          source de vérité fonctionnelle et technique
+```
+
+Le backend et les jobs d'orchestration partagent le même package `app` : ils
+manipulent les mêmes modèles et la même interface LLM
+(`specs/components/17-pratiques-ingenierie.md#dry`).

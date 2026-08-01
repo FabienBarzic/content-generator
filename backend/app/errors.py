@@ -1,0 +1,72 @@
+"""Format d'erreur homogene pour toute l'API.
+
+`specs/components/11-backend-api.md#principes` impose que **toute** erreur HTTP
+renvoie un corps `{"error_code": str, "message": str}`. Ce module est le point
+unique qui garantit cette forme, y compris pour les erreurs levees par FastAPI
+lui-meme (validation Pydantic, 404 de routage) — sans quoi le contrat serait
+respecte endpoint par endpoint, donc tot ou tard rompu.
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+# Codes par defaut quand l'erreur ne vient pas d'un `ApiError` explicite.
+_DEFAULT_ERROR_CODES = {
+    400: "bad_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    409: "conflict",
+    422: "validation_error",
+    429: "rate_limited",
+    500: "internal_error",
+    501: "not_implemented",
+}
+
+
+class ApiError(Exception):
+    """Erreur metier destinee a etre rendue au format d'erreur homogene."""
+
+    def __init__(self, status_code: int, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.message = message
+
+
+def _error_response(status_code: int, error_code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error_code": error_code, "message": message},
+    )
+
+
+async def _handle_api_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ApiError)
+    return _error_response(exc.status_code, exc.error_code, exc.message)
+
+
+async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RequestValidationError)
+    # 400 et non 422 : `11-backend-api.md#principes` associe explicitement la
+    # validation au code 400.
+    return _error_response(400, "validation_error", "Requete invalide.")
+
+
+async def _handle_http_exception(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, StarletteHTTPException)
+    error_code = _DEFAULT_ERROR_CODES.get(exc.status_code, "error")
+    message = exc.detail if isinstance(exc.detail, str) else error_code
+    return _error_response(exc.status_code, error_code, message)
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    """Monte les handlers d'erreur sur l'application."""
+    app.add_exception_handler(ApiError, _handle_api_error)
+    app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
