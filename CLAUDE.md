@@ -72,7 +72,29 @@ détail. Résumé opérationnel :
 - Une catégorie de tests dédiée à l'isolation multi-tenant, distincte des
   tests fonctionnels classiques.
 
-## 5. Délégation aux sous-agents
+## 5. Workflow Git
+
+Voir `specs/components/17-pratiques-ingenierie.md#workflow-git` pour le détail
+et la justification. Résumé opérationnel :
+
+- **Jamais de commit direct sur `master`.** Toute modification — code, specs,
+  outillage — passe par une branche puis une pull request. Créer la branche
+  **avant** d'écrire la première ligne, pas après coup : c'est l'erreur
+  effectivement commise au jalon 0, et elle rend les gates de CI inopérantes
+  (le workflow se déclenche sur `pull_request`).
+- **Brancher depuis `master` à jour**, jamais depuis une autre branche de
+  travail — sinon la nouvelle PR embarque les commits de la précédente et les
+  deux ne peuvent plus être relues ni mergées indépendamment.
+- **Nommage** : `<type>/<slug-en-kebab-case>`, `type` parmi `jalon`, `feat`,
+  `fix`, `spec`, `chore`. Numéros de jalon sur deux chiffres
+  (`jalon/01-stockage`), slug en français.
+- **Une branche = une unité livrable** : un jalon, ou une correction, ou une
+  évolution de specs — jamais plusieurs à la fois.
+
+Commiter et pousser restent des actions demandées explicitement par
+l'utilisateur, jamais prises d'initiative.
+
+## 6. Délégation aux sous-agents
 
 Deux sous-agents sont définis dans `.claude/agents/` :
 
@@ -93,7 +115,7 @@ Deux sous-agents sont définis dans `.claude/agents/` :
 Ne pas créer d'autres sous-agents sans raison claire — la prolifération de
 sous-agents complique plus qu'elle n'aide.
 
-## 6. Quand s'arrêter et demander
+## 7. Quand s'arrêter et demander
 
 - Toute ambiguïté entre deux fichiers de specs (devrait être rare, la
   cohérence a été vérifiée, mais le corpus n'est pas infaillible).

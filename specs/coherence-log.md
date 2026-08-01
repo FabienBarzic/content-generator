@@ -70,10 +70,16 @@ un slug, aucune un numéro.
 à 8, sous-sections 3.1–3.6, 4.1–4.3, 5.1–5.3) ; relecture du bloc édité dans
 `15-deploiement.md` après reformatage du retour à la ligne.
 
-**Reste à faire** : la convention n'est pour l'instant portée que par les
-specs. Elle doit être répercutée dans `CLAUDE.md` (qui pilote chaque session
-d'implémentation) et la protection de branche activée sur GitHub — sans quoi
-la règle reste déclarative.
+**Répercussion dans `CLAUDE.md`** : nouvelle section « Workflow Git » (§5,
+sections 5 et 6 décalées en 6 et 7), en résumé opérationnel renvoyant à
+#workflow-git pour le détail — même traitement que la stratégie de tests, déjà
+résumée là-bas. Sans cette répercussion la règle resterait invisible des
+sessions d'implémentation, qui lisent `CLAUDE.md` avant les specs.
+
+**Reste à faire** : activer la protection de branche sur `master` côté GitHub
+(PR obligatoire, gates requises). Tant qu'elle ne l'est pas, la règle ne tient
+que par la discipline — ce que #jamais-de-commit-direct-sur-la-branche-principale
+identifie précisément comme insuffisant.
 
 ---
 
