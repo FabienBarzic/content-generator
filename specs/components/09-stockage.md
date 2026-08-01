@@ -34,11 +34,11 @@ tables/entités").
 
 ## 3. Vue d'ensemble des domaines de tables {#vue-d-ensemble-des-domaines-de-tables}
 
-1. Identité & configuration : `users`, `auth_sessions`, `user_llm_configs`, `credential_references`, `audit_log`
+1. Identité & configuration : `users`, `auth_sessions`, `user_llm_configs`, `credential_references`, `audit_log`, `one_time_tokens`, `rate_limit_counters`
 2. Veille : `sources`, `monitoring_signals`
 3. Calendrier éditorial : `editorial_topics`
 4. Orchestration : `runs`
-5. Génération : `prompt_versions`, `articles`, `social_posts`, `llm_calls`
+5. Génération : `prompt_versions`, `articles`, `article_sources`, `social_posts`, `llm_calls`
 6. Revue & publication : `reviews`, `publications`
 7. Mesure & amélioration continue : `metrics`, `corrections`
 
@@ -353,6 +353,48 @@ ingrédients de génération pour la boucle de feedback.
 | `summary` | TEXT | NOT NULL | Résumé de la correction et de sa cause probable |
 | `created_at` | TIMESTAMPTZ | NOT NULL, default now() | |
 
+### 5.19 `one_time_tokens`
+
+Jetons à usage unique : lien de réinitialisation de mot de passe
+(`13-auth-multi-tenant.md#reinitialisation-de-mot-de-passe`) et paramètre
+`state` des flows OAuth (`14-configuration-secrets.md#tokens-oauth-linkedin-twitter-x`).
+
+Ces deux mécanismes exigent un jeton « à usage unique », ce qu'un jeton signé
+sans stockage ne peut pas garantir : il reste rejouable jusqu'à son expiration.
+La consommation doit donc être **constatable en base**, d'où cette table.
+Comme pour `auth_sessions`, seul le hash du jeton est stocké, jamais sa valeur.
+
+| Champ | Type | Contraintes | Description |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `user_id` | UUID | FK → `users.id`, NULLABLE | Nullable : un `state` OAuth peut précéder la résolution de l'utilisateur, et une demande de réinitialisation pour un email inconnu ne doit pas trahir l'existence du compte |
+| `purpose` | TEXT | NOT NULL | `password_reset`, `oauth_state` |
+| `token_hash` | TEXT | NOT NULL, UNIQUE | Hash du jeton, jamais la valeur en clair |
+| `metadata` | TEXT | NULLABLE | Contexte structuré (JSON), ex. la plateforme visée pour un `state` — jamais de secret en clair |
+| `expires_at` | TIMESTAMPTZ | NOT NULL | |
+| `used_at` | TIMESTAMPTZ | NULLABLE | Renseigné à la consommation — c'est ce champ qui rend le rejeu détectable |
+| `created_at` | TIMESTAMPTZ | NOT NULL, default now() | |
+
+### 5.20 `rate_limit_counters`
+
+Compteurs à fenêtre glissante, support du rate limiting généralisé exigé par
+`11-backend-api.md#principes` et du verrouillage progressif après échecs de
+connexion (`13-auth-multi-tenant.md#securite-complementaire`).
+
+Le backend s'exécute sur Serverless Containers, donc sur **plusieurs instances
+simultanées** (`15-deploiement.md#composants-d-infrastructure-scaleway`) : un
+compteur en mémoire de process ne protège rien, puisque la limite effective
+serait multipliée par le nombre d'instances et remise à zéro à chaque
+démarrage à froid. Le compteur est donc porté par PostgreSQL, en
+`INSERT ... ON CONFLICT DO UPDATE` (atomique), plutôt que par une brique
+d'infrastructure supplémentaire absente du tableau de `15-deploiement.md`.
+
+| Champ | Type | Contraintes | Description |
+|---|---|---|---|
+| `key` | TEXT | PK (composite) | Sujet limité : `user:<id>`, `ip:<addr>`, `login:<email>` |
+| `window_start` | TIMESTAMPTZ | PK (composite) | Début de la fenêtre courante |
+| `count` | INTEGER | NOT NULL, default 0 | |
+
 ## 6. Schéma relationnel (vue simplifiée) {#schema-relationnel-vue-simplifiee}
 
 ```
@@ -387,6 +429,16 @@ social_posts ── publications ── metrics
 - `llm_calls(run_id)`
 - `audit_log(user_id, created_at)`
 - `audit_log(event_type, created_at)`
+- `one_time_tokens(token_hash)` — UNIQUE, seul chemin d'accès à un jeton
+- `one_time_tokens(expires_at)` — purge périodique
+- `rate_limit_counters(window_start)` — purge périodique
+
+Un index **unique partiel** est également requis sur `prompt_versions` :
+`UNIQUE (component) WHERE is_active`. C'est lui qui garantit la règle « un seul
+prompt actif par composant » de
+`03-generation-article.md#un-seul-prompt-actif-a-la-fois` au niveau du schéma —
+une garantie applicative seule ne résisterait ni à une écriture concurrente ni
+à un script de maintenance.
 
 ## 8. Migrations {#migrations}
 

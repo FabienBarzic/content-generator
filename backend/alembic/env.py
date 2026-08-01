@@ -15,6 +15,11 @@ from sqlalchemy import engine_from_config, pool
 from app.config import get_settings
 from app.db import Base
 
+# Import a effet de bord : enregistre toutes les tables sur `Base.metadata`.
+# Sans lui, l'autogeneration ne verrait aucun modele et proposerait de tout
+# supprimer.
+import app.models  # noqa: F401  isort:skip
+
 config = context.config
 
 if config.config_file_name is not None:
@@ -23,8 +28,6 @@ if config.config_file_name is not None:
 if not config.get_main_option("sqlalchemy.url", None):
     config.set_main_option("sqlalchemy.url", get_settings().database_url)
 
-# Le schema complet est declare au jalon 1 (09-stockage.md). Les modeles
-# devront etre importes ici pour que l'autogeneration les voie.
 target_metadata = Base.metadata
 
 
