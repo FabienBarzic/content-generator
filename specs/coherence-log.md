@@ -76,10 +76,17 @@ sections 5 et 6 décalées en 6 et 7), en résumé opérationnel renvoyant à
 résumée là-bas. Sans cette répercussion la règle resterait invisible des
 sessions d'implémentation, qui lisent `CLAUDE.md` avant les specs.
 
-**Reste à faire** : activer la protection de branche sur `master` côté GitHub
-(PR obligatoire, gates requises). Tant qu'elle ne l'est pas, la règle ne tient
-que par la discipline — ce que #jamais-de-commit-direct-sur-la-branche-principale
-identifie précisément comme insuffisant.
+**Protection de branche activée** : ruleset GitHub sur `master` — pull request
+obligatoire, check `Backend` requis. La règle est désormais tenue par l'outil
+et non par la discipline, comme l'exige
+#jamais-de-commit-direct-sur-la-branche-principale.
+
+**Conséquence à retenir pour la suite** : le check `Backend` étant requis, une
+PR sur laquelle il ne s'exécute pas ne peut plus être mergée. Ne jamais ajouter
+de filtre `paths`/`paths-ignore` au workflow CI (par exemple pour éviter de
+lancer les tests sur une PR de documentation) sans prévoir un job de
+substitution portant le même nom — sinon toute PR filtrée reste bloquée
+indéfiniment, en attente d'un check qui ne viendra pas.
 
 ---
 
