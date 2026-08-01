@@ -1,0 +1,908 @@
+# Journal de cohérence des specs
+
+Ce fichier trace les vérifications de cohérence effectuées au fil de la rédaction du
+jeu de specs, ainsi que les incohérences détectées et corrigées (ou signalées pour
+arbitrage). Objectif : garantir que la terminologie, les contrats entre composants et
+le schéma de données restent alignés au fur et à mesure que les fichiers s'ajoutent.
+
+## Comment ce journal est utilisé
+
+- Une entrée par vérification, la plus récente en haut.
+- Chaque entrée précise : la date/le déclencheur, les fichiers concernés, ce qui a été
+  vérifié, ce qui a été trouvé, et l'action prise (corrigé / signalé pour arbitrage /
+  aucune incohérence trouvée).
+- Les points **signalés pour arbitrage** restent ouverts tant qu'ils n'ont pas été
+  tranchés explicitement ; ils sont listés en fin de fichier dans une section
+  "Points ouverts".
+
+---
+
+## Entrées
+
+### 2026-07-31 — Parcours UX des écrans critiques + wireframe revue humaine
+
+**Déclencheur** : l'utilisateur constate l'absence d'identité graphique et de
+maquettes/workflows UX, demande de creuser les 2-3 écrans les plus critiques
+(workflows détaillés + wireframe rapide de validation).
+
+**Décision de périmètre** : identité graphique volontairement laissée hors
+scope (couleurs, typographie) — argumentée par l'architecture déjà posée dans
+`17-pratiques-ingenierie.md#css-centralise` (design tokens), qui permet
+d'appliquer une identité visuelle après coup sans toucher à l'agencement
+fonctionnel. Seuls les **parcours** (ordre d'attention, séquencement,
+libellés d'action) ont été détaillés, pour les 3 écrans à plus fort enjeu :
+revue humaine, onboarding, tableau de bord.
+
+**Action** : ajout d'une nouvelle section `12-frontend-web.md#parcours-detailles-des-ecrans-critiques`
+(§4), avec un point notable pour la revue humaine — le libellé du bouton de
+sauvegarde en mode édition doit explicitement dire "Enregistrer et
+approuver" (pas juste "Enregistrer"), pour rendre visible à l'écran le
+comportement métier déjà acté dans `05-revue-humaine.md#sequencement-et-effets-des-actions`
+(édition = approbation implicite) — sans quoi ce comportement, correct
+côté backend, surprendrait l'utilisateur côté interface.
+
+**Wireframe** : généré via l'outil de visualisation pour l'écran de revue
+humaine (le plus critique), illustrant la hiérarchie décrite en prose —
+titre/résumé en premier plan, sources repliables, corps de l'article en
+lecture principale, trois actions distinctes, détails techniques en retrait.
+
+**Incidents détectés et corrigés en cours de rédaction** (troisième et
+quatrième occurrences de ce type de faute dans la session) :
+1. Suppression accidentelle du titre "## 4. Notifications" lors de
+   l'insertion de la nouvelle section (même nature d'erreur que l'incident
+   `llm_calls`/`reviews` documenté précédemment) — détectée par grep
+   (`grep -c "Notifications"` retournant 0), corrigée par restauration du
+   titre et renumérotation propre des sections suivantes (5, 6, 7).
+2. Deux occurrences de l'ancienne convention `§N` réintroduites dans le texte
+   nouvellement rédigé (`cf. §4.4`), alors que la convention d'ancres stables
+   venait d'être adoptée pour tout le corpus — même type d'oubli que celui
+   déjà commis lors de la rédaction de `17-pratiques-ingenierie.md`. Corrigé,
+   et l'ancre de la sous-section 4.4 (elle-même ajoutée après le retrofit
+   global, donc dépourvue d'ancre) a été complétée à cette occasion.
+
+**Vérifié** : numérotation continue de `12-frontend-web.md` (1 à 7), absence
+totale de `§N` résiduel sur l'ensemble du corpus, validité de toutes les
+ancres croisées citées (script de contrôle, 0 erreur).
+
+**Enseignement renforcé** : deux incidents de la même famille que ceux déjà
+documentés se sont reproduits sur cette itération — la vigilance sur les
+conventions (ancres, titres non écrasés) doit rester un réflexe systématique
+à *chaque* édition, pas seulement lors de leur introduction. La discipline de
+vérification par script avant livraison reste, à ce stade de la session, la
+seule protection fiable contre ce type d'erreur récurrente.
+
+---
+
+### 2026-07-31 — Création de 17-pratiques-ingenierie.md
+
+**Déclencheur** : demande de l'utilisateur d'intégrer des contraintes de
+process de développement (DRY, TDD nuancé, tests E2E Playwright, architecture
+frontend — CSS centralisé, composants, wrapping des primitives externes).
+
+**Application de la règle méthodologique posée après l'incident sécurité**
+(`meta.md`, "pour un composant transverse issu d'une revue thématique") :
+identification préalable des fichiers propriétaires pour chaque point avant
+d'écrire le composant transverse. Patchés avec du contenu réel :
+`03-generation-article.md` (interface LLM mockable),
+`11-backend-api.md` (schéma OpenAPI comme contrat de référence),
+`12-frontend-web.md` (CSS centralisé, composants, wrapping — propriétaire
+naturel puisqu'il n'existait pas encore de mention de ces principes ailleurs),
+`15-deploiement.md` (gates CI détaillées : lint, typecheck, tests,
+migrations), `16-securite-transverse.md` (ajout d'une colonne "vérifié par
+tests dédiés" dans la ligne concernant la fuite cross-tenant, plutôt qu'une
+nouvelle ligne séparée — la vérification par test est un renforcement du
+même risque, pas un risque distinct).
+
+**Incident détecté et corrigé en cours de rédaction** : le nouveau fichier
+`17-pratiques-ingenierie.md` utilisait initialement l'ancienne convention
+`§N` pour ses propres références internes (10 occurrences), en contradiction
+directe avec la règle sur les ancres stables qu'on venait tout juste de
+formaliser dans `meta.md#referencer-par-ancre-stable-nom-slug-jamais-par-numero-de-section`
+et d'appliquer rétroactivement à tout le corpus. Détecté par la vérification
+systématique de non-régression (recherche de `§[0-9]` sur l'ensemble du
+corpus) exécutée avant livraison — la vérification a immédiatement révélé
+l'incohérence dans le fichier tout juste créé. **Corrigé** : les 10
+occurrences remplacées par des ancres (`#interface-llm-mockable`,
+`#css-centralise`, etc.), toutes vérifiées valides par script.
+
+**Vérifié** :
+1. Les 17 fichiers listés dans `index.md` existent tous.
+2. Aucune référence `§N` résiduelle dans l'ensemble du corpus (y compris le
+   fichier nouvellement créé).
+3. Toutes les ancres croisées citées (`fichier.md#slug`) existent
+   effectivement dans le fichier cible.
+4. `index.md` mis à jour : composant 17 ajouté à la liste, aux composants
+   transverses, et à l'ordre de lecture recommandé.
+
+**Enseignement** : une règle tout juste formalisée doit être appliquée dès la
+toute prochaine action, pas seulement rétroactivement sur l'historique — la
+vigilance sur une convention nouvellement adoptée doit être immédiate,
+d'autant plus que c'est précisément le type d'erreur qu'elle vise à
+éliminer. Le fait que la vérification automatisée l'ait attrapée avant
+livraison valide l'utilité de maintenir ces scripts de contrôle comme réflexe
+systématique plutôt que comme geste ponctuel.
+
+**Action** : corpus étendu à 17 fichiers composants, cohérent de bout en bout
+après correction.
+
+---
+
+### 2026-07-31 — Retrofit complet : références par ancre stable plutôt que par numéro
+
+**Déclencheur** : l'utilisateur note que plusieurs incidents de cette session
+(renumérotation de `09-stockage.md` à trois reprises, renumérotation de
+`16-securite-transverse.md`) ont nécessité de corriger en cascade des
+références `§N` dans de nombreux fichiers — demande d'une méthode plus
+robuste, appliquée rétroactivement à tout le corpus.
+
+**Décision** : adoption de deux mécanismes de référence stables, documentés
+dans `meta.md` §2.5 :
+1. Pour les tables/champs de `09-stockage.md` : citation par **nom** (ex.
+   "table `audit_log`") plutôt que par numéro de section.
+2. Pour les sections conceptuelles des 16 fichiers composants et de
+   `index.md` : ancre Markdown explicite assignée à chaque titre numéroté
+   (`{#slug}`, dérivée du texte du titre), référencée via
+   `fichier.md#slug` (cross-fichier) ou `#slug` (même fichier).
+
+**Exécution** : opération scriptée en 4 passes, chacune vérifiée avant la
+suivante :
+1. Ajout de 147 ancres au total sur les 16 fichiers composants + `index.md`
+   (tous les titres `## N.` et les sous-titres `### N.M` référencés ailleurs,
+   à l'exception des sous-sections de tables de `09-stockage.md` qui utilisent
+   la citation par nom).
+2. Résolution des 101 références croisées `` `fichier.md` §N `` détectées,
+   remplacées par `fichier.md#slug` ou par citation de nom de table selon le
+   cas.
+3. Passe complémentaire incluant `index.md` (4 références supplémentaires).
+4. Résolution des 33 références internes au même fichier (`§N` sans nom de
+   fichier explicite), remplacées par `#slug`.
+
+**Vérification finale** : trois contrôles automatisés — absence totale de
+`§N` résiduel dans le corpus, validité de chaque ancre cross-fichier citée
+(comparée à la liste réelle des ancres définies dans le fichier cible),
+validité de chaque ancre interne citée. Les trois contrôles sont passés sans
+erreur. Deux résidus détectés manuellement après les passes automatiques
+(pattern non couvert par la regex : références sans nom de fichier
+adjacent) — corrigés individuellement (`13-auth-multi-tenant.md`,
+`15-deploiement.md`).
+
+**Nettoyage complémentaire** : une formulation redondante détectée après
+substitution automatique (`01-veille.md`, "sources" cité trois fois dans la
+même parenthèse) — corrigée pour la lisibilité.
+
+**Bénéfice attendu** : toute future insertion de table dans
+`09-stockage.md` ou de section dans un fichier composant ne nécessitera plus
+de corriger les références croisées ailleurs dans le corpus — l'identifiant
+(nom de table, ancre) reste stable indépendamment de sa position.
+
+**Choix assumé** : les entrées historiques de ce journal, antérieures à
+celle-ci, continuent de citer l'ancien format `§N` — cohérent avec le
+principe déjà appliqué (journal fidèle à l'état des specs au moment de la
+rédaction de chaque entrée, non retouché rétroactivement).
+
+---
+
+### 2026-07-31 — Dédoublonnage de 16-securite-transverse.md
+
+**Déclencheur** : l'utilisateur note que le contenu de
+`16-securite-transverse.md` est en grande partie redondant avec les patches
+déjà appliqués aux fichiers concernés (`01-veille.md`,
+`03-generation-article.md`, `11-backend-api.md`,
+`14-configuration-secrets.md`, `13-auth-multi-tenant.md`,
+`12-frontend-web.md`, `09-stockage.md`) — demande de ne garder que l'information
+utile dans ce fichier.
+
+**Analyse** : la version initiale de `16-securite-transverse.md` (182 lignes)
+répétait presque intégralement le détail des mitigations déjà écrit dans les
+fichiers propriétaires, au lieu de s'y référer. C'est l'inverse du principe
+posé dans `meta.md` §2.3 ("centraliser une seule fois ce qui est partagé") :
+ici, le détail *devait* rester dans le fichier propriétaire (l'endroit où un
+développeur l'implémente), et `16-securite-transverse.md` aurait dû être une
+synthèse/index depuis le départ, pas une deuxième copie du contenu.
+
+**Action** : réécriture complète de `16-securite-transverse.md` (182 → 62
+lignes) en 5 sections : rôle (désormais explicitement défini comme synthèse,
+pas source de détail), table de synthèse risque/sévérité/mitigation
+résumée/fichier de détail, principes transverses qui n'appartiennent à aucun
+fichier unique (défense en profondeur, moindre privilège), points sans
+propriétaire naturel (SSRF, chiffrement au repos — conservés ici faute de
+meilleur emplacement), évolution future.
+
+**Conséquence technique** : toutes les références entrantes depuis les 7
+fichiers patchés, qui pointaient vers des numéros de sous-section précis de
+l'ancienne version (§2 à §9), ont été corrigées pour pointer vers §2 (la table
+de synthèse) de la nouvelle version — un seul point d'ancrage stable plutôt
+que des références fragiles à une structure qui a changé. Correction
+appliquée par script de substitution ciblé (une entrée par fichier/citation),
+vérifiée par grep qu'aucune référence à une section >5 ne subsiste dans les
+fichiers actifs.
+
+**Choix assumé** : les entrées historiques de ce journal (ci-dessous,
+antérieures à cette entrée) n'ont pas été rétro-corrigées — elles continuent
+de citer les numéros de section de la version originale de
+`16-securite-transverse.md`, ce qui est cohérent avec le principe déjà
+appliqué (le journal est un compte-rendu fidèle de l'état des specs au moment
+où chaque entrée a été écrite, pas un document à maintenir à jour
+rétroactivement).
+
+**Point de vigilance méthodologique ajouté** : lors de la création d'un
+composant "transverse" à partir d'une revue thématique (ici sécurité), écrire
+d'abord la version synthèse/index, patcher les fichiers propriétaires avec le
+détail réel, *puis seulement* remplir le composant transverse avec ce qui
+reste réellement sans propriétaire — plutôt que d'écrire le détail complet
+dans le composant transverse avant de le dupliquer dans les fichiers
+propriétaires. Ajouté dans `meta.md` §3.9.
+
+---
+
+### 2026-07-31 — Revue de sécurité dédiée, création de 16-securite-transverse.md
+
+**Déclencheur** : demande explicite de l'utilisateur d'une relecture des
+specs avec un focus sécurité (fraude sur les modèles, vol de données
+personnelles/identité).
+
+**Constat méthodologique préalable** : aucune des relectures croisées menées
+jusqu'ici n'avait de focus sécurité explicite — la discipline appliquée
+vérifiait la cohérence interne (nommage, enums, numérotation, complétude des
+mécanismes), pas les propriétés de sécurité (injection, CSRF, fraude,
+protection des données). Ce n'est pas une négligence de la méthode
+précédente : c'est un axe de relecture distinct, qui n'avait simplement pas
+encore été appliqué. Ajouté comme apprentissage dans `meta.md`.
+
+**Findings et actions** :
+
+1. **Injection de prompt indirecte via `monitoring_signals`** (critique,
+   jamais traité) — mitigation ajoutée : délimitation stricte du contenu
+   externe dans le prompt, instruction système explicite anti-injection.
+   Documenté dans `16-securite-transverse.md` §2, référencé depuis
+   `01-veille.md` §5 et `03-generation-article.md` §2.
+2. **Absence de validation `state` sur le flow OAuth** (critique, CSRF sur
+   l'autorisation) — mitigation ajoutée dans `14-configuration-secrets.md`
+   §4.2 et `16-securite-transverse.md` §4.
+3. **Isolation du contexte LLM non garantie explicitement** (critique, risque
+   de fuite cross-tenant via le prompt plutôt que via la base) — principe
+   explicite ajouté dans `03-generation-article.md` §2 et
+   `16-securite-transverse.md` §5.
+4. **Absence de quota sur `/runs/trigger`** et **absence de quota par
+   utilisateur sur la clé de recherche web partagée** (important, risque de
+   fraude/abus de coût) — quotas ajoutés dans `11-backend-api.md` §3.5,
+   `01-veille.md` §5, détaillés dans `16-securite-transverse.md` §3.
+5. **RGPD reporté à tort en "évolution future"** — requalifié en prérequis
+   minimal v1 dans `13-auth-multi-tenant.md` §4.4 (un mécanisme simple, même
+   manuel, doit exister dès le lancement, l'automatisation self-service
+   restant future).
+6. **Révocation locale d'un credential OAuth sans révocation côté
+   fournisseur** — corrigé dans `14-configuration-secrets.md` §4.3.
+7. **Rate limiting limité aux endpoints `/auth/*`** — étendu à l'ensemble de
+   l'API dans `11-backend-api.md` §2 et `16-securite-transverse.md` §8.
+8. **Absence de journal d'audit sécurité** (distinct de `reviews`/
+   `corrections`, qui portent sur la qualité du contenu, pas la sécurité du
+   compte) — nouvelle table `audit_log` ajoutée à `09-stockage.md` §5.5.
+9. **Bonnes pratiques complémentaires** (XSS, chiffrement au repos, SSRF,
+   notification de connexion inhabituelle) — ajoutées en §9 de
+   `16-securite-transverse.md`, avec relai dans `12-frontend-web.md` pour la
+   sanitization.
+
+**Modification de schéma et renumérotation** : l'ajout de `audit_log` en
+`09-stockage.md` §5.5 a décalé la numérotation de toutes les tables
+suivantes (`sources` 5.5→5.6, ..., `corrections` 5.17→5.18). **Incident
+corrigé en cours de manipulation** : une première tentative de renumérotation
+incrémentale (script partant du point d'insertion) a doublé le décalage sur
+certaines lignes à cause d'un chevauchement de motif regex — détecté
+immédiatement par vérification (`grep`), corrigé par une renumérotation
+complète en une seule passe (compteur séquentiel sur tout le fichier) plutôt
+que par un patch incrémental. Toutes les références croisées `§5.x` dans les
+11 fichiers composants concernés ont ensuite été corrigées par un script de
+substitution à mapping unique (évitant le même risque de double-décalage),
+puis vérifiées automatiquement une à une contre la structure réelle de
+`09-stockage.md`. Les entrées historiques de ce journal n'ont volontairement
+**pas** été rétro-corrigées (elles restent un compte-rendu fidèle de l'état
+des specs au moment où elles ont été écrites).
+
+**Vérifié (passe finale)** :
+1. Les 16 fichiers listés dans `index.md` existent tous.
+2. Numérotation continue dans `16-securite-transverse.md` (1 à 11) et dans
+   `09-stockage.md` (5.1 à 5.18).
+3. Aucune référence `§5.x` cassée dans l'ensemble du corpus (vérifié par
+   script comparant chaque référence à la structure réelle du fichier cible).
+4. `index.md` mis à jour : composant 16 ajouté à la liste, aux composants
+   transverses (§3), et à l'ordre de lecture recommandé (§6).
+
+**Action** : corpus étendu à 16 fichiers, cohérent de bout en bout après
+correction de l'incident de renumérotation.
+
+---
+
+### 2026-07-31 — Rédaction de 12-frontend-web.md et 15-deploiement.md, corpus complet
+
+**Déclencheur** : rédaction des deux derniers fichiers composants (interface
+utilisateur et déploiement), complétant les 15 composants listés dans
+`index.md`.
+
+**Point non résolu, signalé explicitement (comblé à la rédaction)** : le
+mécanisme permettant à un unique cron Scaleway de déclencher un run **par
+utilisateur** (évoqué de façon informelle dans `10-orchestration-jobs.md` §2 :
+"le même cron") n'avait pas de mécanisme concret documenté — même type de
+trou que celui déjà rencontré pour le cycle de vie des prompts. Comblé dans
+`15-deploiement.md` §3 avec un pattern de job "dispatcher" : un cron léger
+interroge les utilisateurs éligibles et déclenche une exécution distincte par
+utilisateur via l'API Scaleway Serverless Jobs, en réutilisant le même
+mécanisme que le déclenchement manuel (`/runs/trigger`).
+
+**Vérifié** (passe de cohérence globale sur les 15 fichiers) :
+1. Numérotation continue dans les deux derniers fichiers.
+2. Toutes les routes citées dans `12-frontend-web.md` (`/me/theme`,
+   `/credentials/llm`, `/me/default-llm-provider`, `/editorial-topics`,
+   `/llm-usage/summary`, `/corrections`, etc.) existent exactement telles
+   quelles dans `11-backend-api.md`.
+3. Balayage complet du dossier `specs/` : aucune référence à un fichier
+   composant inexistant ou mal orthographié (vérifié par script comparant
+   chaque lien `NN-nom.md` cité à la liste réelle des fichiers).
+4. Aucune occurrence résiduelle de `veille_signals`/`thematique_*` en dehors
+   de l'exemple pédagogique volontairement conservé dans `meta.md`.
+5. Cohérence confirmée entre `01-veille.md` §5 et `15-deploiement.md` §2 sur
+   le traitement du secret d'infrastructure de recherche web (hors modèle
+   `credential_references` par utilisateur, provisionné au déploiement).
+
+**Action** : `index.md` §7 mis à jour pour refléter la complétude du corpus
+(15/15 fichiers composants rédigés), avec un rappel des points qui méritent
+une attention particulière avant transmission à Claude Code.
+
+**Bilan de la session de rédaction** : sur les 15 fichiers composants, environ
+une dizaine d'incohérences ou de trous ont été détectés et corrigés — la
+majorité par relecture croisée systématique (grep, vérification de
+numérotation), certains uniquement grâce à la relecture attentive de
+l'utilisateur (convention de langue sur `thematique`/`veille_signals`, absence
+de métriques article, mécanisme de versionning de prompt, mécanisme de
+dispatch du cron). Ce dernier point confirme la limite déjà notée dans
+`meta.md` §3.5 : la relecture automatisée détecte bien les contradictions et
+les défauts de numérotation, mais pas les omissions de mécanisme ou les
+manques de couverture par rapport aux exigences d'origine — la relecture
+humaine reste nécessaire en complément, pas en remplacement.
+
+---
+
+### 2026-07-31 — Rédaction de 10-orchestration-jobs.md
+
+**Déclencheur** : rédaction du composant d'assemblage, dernier maillon
+technique du pipeline avant les composants d'interface
+(`12-frontend-web.md`) et de déploiement (`15-deploiement.md`).
+
+**Décision de conception structurante** : l'étape `human_review` n'est pas un
+job qui reste ouvert en attente d'une action humaine — les Serverless Jobs
+Scaleway sont pensés pour des exécutions bornées. Le job s'arrête après avoir
+positionné `runs.status = waiting_review`, et c'est `11-backend-api.md`,
+lorsqu'il reçoit la dernière action de revue nécessaire, qui déclenche un
+**nouveau** job pour l'étape de publication — plutôt qu'un unique job
+maintenu en vie. Cette décision découle directement de la nature "task
+oriented, run to completion" des Serverless Jobs Scaleway identifiée lors du
+choix de stack initial (recherche Scaleway effectuée en tout début de
+session) — cohérence maintenue entre un choix d'infrastructure fait tôt et
+une décision de séquencement prise beaucoup plus tard.
+
+**Vérifié** :
+1. Numérotation continue (1 à 9).
+2. Les 6 étapes du tableau de séquencement (§3) utilisent exactement les
+   valeurs `current_step` de la table de correspondance de
+   `09-stockage.md` §4 — vérifié par comparaison directe, aucune valeur
+   divergente.
+3. Les transitions de `runs.status` utilisées correspondent exactement à
+   l'enum `run_status` centralisé (`pending`, `running`, `waiting_review`,
+   `completed`, `failed`) — aucune valeur inventée.
+4. Le nombre de tentatives de retry pour la publication (3, avec backoff) est
+   identique à celui déjà énoncé dans `06-publication-api.md` §4 — pas de
+   redéfinition divergente.
+5. La règle "un run actif à la fois par utilisateur" est cohérente avec la
+   règle 409 déjà posée côté `11-backend-api.md` §5 pour le déclenchement
+   manuel — les deux se renforcent (défense en profondeur) sans se
+   contredire.
+
+**Trouvé** : aucune incohérence.
+
+**Action** : aucune correction nécessaire. Le corpus des 15 composants
+détaillés est désormais complet à l'exception de `12-frontend-web.md` et
+`15-deploiement.md`.
+
+---
+
+### 2026-07-31 — Trou de spec comblé : cycle de vie des versions de prompt
+
+**Déclencheur** : question de l'utilisateur — comment est créée la première
+version de prompt, et comment en crée-t-on une nouvelle ? Aucun fichier
+n'avait encore précisé le mécanisme concret (qui, comment, via quel canal).
+
+**Analyse** : `03-generation-article.md` §5 affirmait qu'une nouvelle version
+devait être créée en cas d'évolution, sans jamais préciser le mécanisme. Un
+oubli du même type que celui déjà repéré pour les métriques d'article
+(cf. entrée précédente "absence de métriques article") : une affirmation de
+principe sans le détail opérationnel qui la rend actionnable pour Claude Code.
+
+**Décision de conception actée** : `prompt_versions` est une ressource
+partagée entre utilisateurs, gérée par l'équipe produit, pas par les
+utilisateurs finaux ni via un endpoint HTTP public (cohérent avec l'absence de
+rôle `admin` en v1, `13-auth-multi-tenant.md` §7). Les prompts vivent comme
+fichiers versionnés dans le dépôt de code (source de vérité), synchronisés en
+base par migration Alembic ; l'activation d'une nouvelle version passe par une
+commande interne dédiée (CLI), pas par l'application elle-même.
+
+**Action** : `03-generation-article.md` §5 réécrit en profondeur (nouvelle
+section "Cycle de vie des versions de prompt", 4 sous-sections : source de
+vérité, création v1, création d'une nouvelle version, contrainte d'unicité de
+la version active). Évolution future ajoutée en §8 (interface d'administration
+une fois le rôle `admin` introduit).
+
+**Point de vigilance méthodologique** : ce type de trou (principe énoncé sans
+mécanisme concret) n'est détectable ni par grep de contradiction, ni par
+vérification de numérotation — seule une lecture questionnant "comment cela
+se fait-il concrètement ?" sur chaque affirmation de principe le révèle. Une
+note complémentaire est ajoutée dans `meta.md` §3.5 à ce sujet.
+
+---
+
+### 2026-07-31 — Rédaction de 07-mesure-performance.md et 08-post-mortem.md
+
+**Déclencheur** : rédaction de la boucle de feedback finale (mesure et
+amélioration continue), suite logique après `06-publication-api.md`.
+
+**Modification de cohérence sur 11-backend-api.md** : les endpoints
+`POST /articles/{id}/review` et `POST /social-posts/{id}/review` ont été
+précisés pour accepter optionnellement `correction_type`/`summary`, condition
+nécessaire pour que `08-post-mortem.md` puisse créer un enregistrement
+`corrections` au moment même de la revue (plutôt que via une analyse a
+posteriori séparée). Décision de conception : cette saisie reste **optionnelle**
+en v1, pour ne pas alourdir le flux de revue humaine (cf.
+`08-post-mortem.md` §5).
+
+**Incohérence détectée et corrigée pendant la rédaction** : la table de
+correspondance fichier/valeur technique de `09-stockage.md` §4 associe
+`08-post-mortem.md` à la valeur `post_mortem`, ce qui pouvait laisser croire à
+une étape de pipeline automatisée équivalente aux autres composants. Or
+`08-post-mortem.md` explicite que la boucle est pilotée manuellement en v1,
+sans étape cron dédiée. **Corrigé** : ajout d'une clarification explicite —
+la valeur `post_mortem` est réservée pour un usage futur (notamment si
+l'évolution "analyse automatique par LLM" est implémentée), pas utilisée comme
+étape de pipeline actuelle.
+
+**Vérifié** :
+1. Numérotation continue dans les deux fichiers.
+2. Valeur `component = performance_measurement` cohérente avec la table de
+   correspondance de `09-stockage.md` §4.
+3. Enum `correction_type` utilisé dans `08-post-mortem.md` identique à celui
+   centralisé dans `09-stockage.md` §4 (`ton`, `fait_errone`, `structure`,
+   `accroche`, `sourcing`, `autre`).
+4. Distinction explicite actée entre `metrics` (engagement du contenu publié)
+   et `llm_calls` (coût de production) dans `07-mesure-performance.md` §5 —
+   pas de fusion de ces deux préoccupations dans une même table, conforme au
+   schéma déjà posé dans `09-stockage.md`.
+5. Toutes les tables référencées (`metrics`, `corrections`, `reviews`,
+   `publications`) existent.
+
+**Action** : fichiers livrés cohérents après correction. Le corpus des 15
+composants approche sa complétude — restent `10-orchestration-jobs.md`,
+`12-frontend-web.md`, `15-deploiement.md`.
+
+---
+
+### 2026-07-31 — Rédaction de 05-revue-humaine.md et 06-publication-api.md
+
+**Déclencheur** : rédaction de la gate de validation et de la publication,
+suite logique après la chaîne de génération.
+
+**Décisions de conception actées en cours de rédaction** :
+1. **Cascade de rejet** : le rejet d'un article entraîne le rejet automatique
+   de tous les `social_posts` qui en dérivent (ils perdent leur pertinence).
+2. **Édition = approbation implicite** : l'action `edited` sur un article ou un
+   post applique le contenu corrigé et fait passer directement le statut à
+   `approved`, sans exiger une seconde action `approved` explicite — choix fait
+   pour limiter les frictions côté utilisateur, à documenter comme comportement
+   attendu (pas une simplification silencieuse).
+3. **Limitation v1 explicitement documentée** : l'édition de l'article
+   n'entraîne pas de régénération automatique des posts sociaux déjà générés à
+   partir de la version initiale — risque de dérive de cohérence signalé à
+   l'utilisateur comme limitation connue, pas comme un oubli, avec régénération
+   automatique notée en évolution future.
+4. **Clarification sémantique de `runs.status = completed`** : ce statut
+   signifie que l'orchestration a traversé le pipeline sans erreur technique,
+   **pas** que le contenu a été publié — un rejet humain conduit aussi à
+   `completed`. Cette distinction est documentée explicitement pour éviter une
+   mauvaise lecture des tableaux de bord futurs (`12-frontend-web.md`).
+5. **Défense en profondeur** : `06-publication-api.md` revérifie
+   `content_status = approved` au moment de l'exécution réelle, même si
+   `11-backend-api.md` l'a déjà vérifié à la requête HTTP — utile en cas
+   d'exécution asynchrone où l'état pourrait changer entre-temps.
+
+**Vérifié** :
+1. Numérotation continue dans les deux fichiers.
+2. Toutes les valeurs de statut utilisées (`approved`/`rejected`/`edited` pour
+   `reviews.action` et `content_status`, `pending`/`published`/`failed` pour
+   `publication_status`, `waiting_review`/`completed` pour `run_status`)
+   correspondent aux enums centralisés dans `09-stockage.md` §4.
+3. Tables référencées (`reviews`, `publications`, `social_posts`, `articles`)
+   toutes existantes.
+4. Valeurs `component` (`human_review`, `publication`) cohérentes avec la table
+   de correspondance ajoutée dans `09-stockage.md` §4 — **erreur trouvée et
+   corrigée** : `05-revue-humaine.md` ne mentionnait pas sa valeur technique
+   `human_review` dans sa section Interfaces, contrairement au pattern déjà
+   suivi par `06-publication-api.md`. Ajouté avant livraison.
+
+**Action** : fichiers livrés cohérents après correction.
+
+---
+
+### 2026-07-31 — Anglicisation des valeurs `component`/`current_step`, renommage `veille_signals`
+
+**Déclencheur** : l'utilisateur signale `veille_signals` comme identifiant
+technique franglais.
+
+**Action 1** : renommage systématique `veille_signals` → `monitoring_signals`
+et `veille_signal_id` → `monitoring_signal_id` dans l'ensemble du dossier
+`specs/` (6 fichiers impactés), vérifié par grep de non-régression.
+
+**Analyse complémentaire** : détection de deux valeurs supplémentaires
+potentiellement concernées, de nature différente — `component = 'veille'` /
+`'declinaison_sociale'` (valeurs de champ, pas de tokens composés
+franco-anglais). Distinction proposée à l'utilisateur entre identifiant composé
+mélangeant les langues (`veille_signals`, un vrai problème) et valeur
+entièrement en français fonctionnant comme du vocabulaire métier (a priori
+acceptable selon la convention posée précédemment, `meta.md` §3.6). L'utilisateur
+a tranché pour une anglicisation complète, y compris de ces valeurs.
+
+**Action 2** : ajout d'une table de correspondance explicite dans
+`09-stockage.md` §4 entre le nom de fichier composant (resté en français,
+cohérent avec la convention de nommage documentaire) et la valeur technique
+`component`/`current_step` (désormais en anglais) :
+`monitoring`, `editorial_calendar`, `article_generation`, `social_repurposing`,
+`human_review`, `publication`, `performance_measurement`, `post_mortem`,
+`orchestration`. Corrigé dans `09-stockage.md` (3 occurrences),
+`03-generation-article.md` (1) et `04-declinaison-sociale.md` (1). Vérifié
+qu'aucune ancienne valeur française résiduelle ne subsiste dans un contexte de
+valeur de champ (les références de fichiers/composants en prose, elles, restent
+volontairement en français).
+
+**Point de vigilance ajouté** : `05-revue-humaine.md`, `06-publication-api.md`,
+`07-mesure-performance.md`, `08-post-mortem.md` et `10-orchestration-jobs.md`
+(non encore rédigés) devront utiliser ces valeurs anglaises exactes
+(`human_review`, `publication`, `performance_measurement`, `post_mortem`,
+`orchestration`) partout où ils mentionnent `component`/`current_step` — pas
+de nouvelle variante introduite à la rédaction.
+
+---
+
+### 2026-07-31 — Rédaction de 01-veille.md, 02-calendrier-editorial.md, 03-generation-article.md, 04-declinaison-sociale.md
+
+**Déclencheur** : rédaction de la chaîne de génération complète, dans l'ordre
+recommandé par `index.md` §6.
+
+**Décision d'architecture actée en cours de rédaction** : la recherche web est
+réalisée par une intégration dédiée dans `01-veille.md` (API de recherche
+tierce), indépendamment du fournisseur LLM. Conséquence positive pour la
+cohérence : `03-generation-article.md` n'a pas besoin de garantir une capacité
+de recherche web homogène entre fournisseurs dans son interface d'abstraction
+LLM — elle reçoit un contexte déjà constitué et produit du texte, ce qui est une
+capacité commune à tous les fournisseurs considérés. Ce point avait été identifié
+comme risque potentiel lors de l'ajout du principe multi-fournisseur
+(cf. entrée du 2026-07-31 sur la généralisation LLM) ; il est maintenant résolu
+par construction plutôt que laissé en suspens.
+
+**Point non résolu, signalé explicitement (pas une incohérence, un choix
+d'implémentation encore ouvert)** : `01-veille.md` §5 introduit un besoin de
+credential "infrastructure" (clé d'API de recherche web) qui **ne suit pas** le
+modèle `credential_references` par utilisateur défini dans
+`09-stockage.md`/`14-configuration-secrets.md`. Décision prise sur le moment
+(pas une incohérence à corriger, un choix de conception explicite) : ce
+credential est géré comme un secret d'infrastructure global via Secret Manager,
+hors du schéma multi-tenant, provisionné au déploiement. À documenter dans
+`15-deploiement.md` quand ce fichier sera rédigé — point de vigilance ajouté.
+
+**Vérifié** :
+1. Numérotation des sections continue dans les 4 fichiers, sans trou ni doublon.
+2. Toutes les tables et numéros de section `§5.x` cités (`sources` §5.5,
+   `monitoring_signals` §5.6, `editorial_topics` §5.7, `articles` §5.10,
+   `article_sources` §5.11, `social_posts` §5.12, `llm_calls` §5.13,
+   `credential_references` §5.4) pointent vers les bonnes tables dans
+   `09-stockage.md` — vérifié par recomparaison systématique avec la table des
+   matières réelle du fichier.
+3. Les valeurs de statut utilisées (`a_traiter`/`planifie`/`traite`,
+   `draft`) correspondent aux enums centralisés.
+
+**Trouvé** : une erreur de référence croisée dans `04-declinaison-sociale.md`
+§4 — le texte renvoyait vers "§4 de ce fichier" pour l'interface d'abstraction
+LLM, alors que cette interface est définie dans `03-generation-article.md` §4,
+pas dans le fichier courant. **Corrigé** avant livraison.
+
+**Action** : fichiers livrés cohérents après correction. Point de vigilance
+ajouté pour `15-deploiement.md` (provisionnement du secret de recherche web) et
+pour `10-orchestration-jobs.md` (doit orchestrer l'échec explicite en cas de
+credential LLM utilisateur invalide, sans fallback automatique en v1, comme
+précisé dans `03-generation-article.md` §6).
+
+---
+
+### 2026-07-31 — Incohérence détectée par l'utilisateur : endpoint `/me/thematique` en français
+
+**Déclencheur** : relecture de `11-backend-api.md` par l'utilisateur, qui note
+que cet endpoint (et les champs associés) rompt avec la convention "identifiants
+techniques en anglais" respectée partout ailleurs.
+
+**Analyse** : incohérence de nommage introduite dès `09-stockage.md`
+(`thematique_label`, `thematique_scope`), propagée ensuite dans
+`13-auth-multi-tenant.md` et `11-backend-api.md`. Le grep de cohérence effectué
+lors de la rédaction de ces fichiers avait vérifié l'existence des champs et la
+cohérence des valeurs, mais pas la **convention linguistique de nommage** — un
+type de vérification qui n'était pas encore explicite dans la discipline
+appliquée jusqu'ici.
+
+**Convention clarifiée (et déjà respectée ailleurs, à formaliser)** :
+- Identifiants techniques (tables, champs, routes d'API) → **anglais**.
+- Valeurs métier/enum (ex. `tech_numerique`, `actualite_chaude`, `fait_errone`)
+  → **français**, car ce sont des valeurs métier propres à un contexte
+  francophone, pas des identifiants de code. `tech_numerique` (valeur de
+  `theme_scope`) est donc conservé tel quel — cohérent avec les autres valeurs
+  d'enum déjà en français dans `09-stockage.md` (`source_category`,
+  `correction_type`).
+
+**Action** : renommage systématique (`sed` sur l'ensemble du dossier `specs/`) :
+- `thematique_label` → `theme_label`
+- `thematique_scope` → `theme_scope`
+- `/me/thematique` → `/me/theme`
+
+Fichiers impactés et corrigés : `09-stockage.md`, `11-backend-api.md`,
+`13-auth-multi-tenant.md`, `coherence-log.md` (occurrences historiques dans les
+entrées précédentes). Vérifié par grep qu'aucune occurrence technique
+résiduelle en français ne subsiste.
+
+**Point ouvert clos.**
+
+---
+
+### 2026-07-31 — Incohérence détectée par l'utilisateur : absence de métriques article
+
+**Déclencheur** : relecture de `11-backend-api.md` par l'utilisateur, qui note
+l'absence d'un endpoint `/articles/{id}/metrics` symétrique à
+`/social-posts/{id}/metrics`.
+
+**Analyse** : incohérence réelle mais qui remonte plus loin que la rédaction de
+`11-backend-api.md` — elle vient de `09-stockage.md`, où la table `metrics` est
+structurellement rattachée à `publication_id` (donc uniquement aux posts sociaux
+publiés via API). L'article lui-même n'a jamais eu de mécanisme de "publication"
+défini dans le système (pas de blog/CMS identifié, pas d'intégration Analytics),
+alors que la phase de brainstorm initiale (tout début de la session) mentionnait
+pourtant des métriques d'article (temps de lecture, taux de scroll, backlinks).
+Ce point n'avait pas été retranscrit comme un manque explicite lors de la
+rédaction de `09-stockage.md` — la relecture croisée effectuée à l'époque a
+vérifié la cohérence interne du schéma, mais pas sa complétude par rapport aux
+exigences formulées en tout début de conversation. **Limite de la méthode de
+relecture actuelle identifiée** : le grep de cohérence détecte les
+contradictions entre fichiers, mais pas les omissions par rapport à des
+exigences formulées loin en amont dans la conversation — à traiter comme point
+de vigilance méthodologique (voir `meta.md`).
+
+**Décision (arbitrage utilisateur)** : les métriques de performance de l'article
+lui-même restent hors scope v1, faute de mécanisme de diffusion/collecte défini.
+Documenté comme évolution future explicite.
+
+**Action** :
+- `09-stockage.md` §5.16 (`metrics`) : ajout d'une note de périmètre explicite.
+- `11-backend-api.md` §3.10 : ajout d'une note "absence volontaire" de
+  l'endpoint correspondant, avec renvoi vers §7.
+- `11-backend-api.md` §7 : ajout de l'évolution future détaillée (nécessite de
+  définir la plateforme de diffusion de l'article avant toute collecte
+  automatique).
+
+**Point ouvert clos.**
+
+---
+
+### 2026-07-31 — Rédaction de 11-backend-api.md
+
+**Déclencheur** : rédaction du composant backend, suite logique après
+`13-auth-multi-tenant.md` (qui annonçait la dépendance `get_current_user` à
+documenter ici) et `14-configuration-secrets.md`.
+
+**Vérifié** :
+1. Numérotation des sections continue (1 à 7), pas de trou ni doublon.
+2. Toutes les valeurs de statut mentionnées dans les descriptions d'endpoints
+   (`a_traiter`/`planifie`/`traite` pour `editorial_topics`, `approved`/
+   `rejected`/`edited` pour l'action de revue, `pending`/`published`/`failed`
+   pour `publication_status`, `approved` pour `content_status`, `running` pour
+   `run_status`) correspondent exactement aux enums centralisés dans
+   `09-stockage.md` §4 et au détail des tables §5 — aucune valeur inventée.
+2bis. Distinction vérifiée entre `reviews.action = edited` (une action de revue)
+   et `content_status` (qui n'a pas de valeur `edited`) — pas de confusion entre
+   les deux enums dans le texte rédigé.
+3. Toutes les tables référencées (`article_sources`, `monitoring_signals`,
+   `editorial_topics`, `reviews`, `publications`, `llm_calls`, `corrections`,
+   `user_llm_configs`) existent bien dans `09-stockage.md`.
+4. La promesse faite dans `13-auth-multi-tenant.md` §5 ("documenté dans
+   `11-backend-api.md` comment `get_current_user` est appliqué à chaque
+   endpoint") est tenue : section 4 du présent fichier couvre ce point, y
+   compris la règle 404-plutôt-que-403 pour ne pas confirmer l'existence d'une
+   ressource d'un autre tenant.
+
+**Trouvé** : aucune incohérence.
+
+**Action** : aucune correction nécessaire.
+
+**Point de vigilance ajouté pour la suite** : `05-revue-humaine.md` et
+`06-publication-api.md` devront rester alignés avec les contrats d'endpoints
+définis ici (`POST /articles/{id}/review`, `POST /social-posts/{id}/publish`),
+notamment sur la règle "publication uniquement si `content_status = approved`,
+409 sinon" — ne pas la redéfinir différemment dans ces fichiers.
+
+---
+
+### 2026-07-31 — Rédaction de 13-auth-multi-tenant.md et 14-configuration-secrets.md
+
+**Déclencheur** : rédaction des deux composants transverses "fondations"
+(identité/session, credentials), prévus juste après `09-stockage.md` dans l'ordre
+d'implémentation.
+
+**Modification préalable de 09-stockage.md** : ajout de la table `auth_sessions`
+(§5.2, manquante jusqu'ici — aucun composant n'avait encore eu besoin de modéliser
+les sessions). Renumérotation en cascade des sections 5.3 à 5.16 → 5.4 à 5.17,
+effectuée par script pour éviter une erreur manuelle. Vérifié après coup qu'aucune
+référence textuelle à un ancien numéro de section ne subsistait ailleurs dans le
+fichier.
+
+**Incohérence détectée pendant la rédaction (auto-corrigée)** : `14-configuration-secrets.md`
+passait directement de la section "1. Rôle" à "3. Types de credentials couverts",
+la section "2. Principes" ayant été omise à la rédaction. Détecté par relecture
+systématique de la numérotation (`grep "^## [0-9]"`) avant livraison. **Corrigé** :
+section 2 ajoutée (principes d'isolation, de non-persistance des secrets, et de
+traçabilité du statut), cohérente avec le contenu déjà écrit dans les sections
+suivantes.
+
+**Vérifié** :
+1. Toutes les tables citées (`users`, `auth_sessions`, `user_llm_configs`,
+   `credential_references`) existent bien dans `09-stockage.md`.
+2. Les valeurs de statut utilisées dans `14-configuration-secrets.md`
+   (`valid`, `expired`, `revoked`) correspondent exactement à celles définies
+   dans `09-stockage.md` §5.4 (`credential_references.status`) — pas de valeur
+   inventée en cours de rédaction.
+3. La convention de nommage `purpose` (`llm_<provider>`, `<platform>_oauth`)
+   proposée dans `14-configuration-secrets.md` est dérivable des enums
+   `llm_provider` et `social_platform` définis dans `09-stockage.md` §4 — pas de
+   nomenclature parallèle introduite.
+4. Les liens et numéros de composants (13, 14) correspondent exactement à la
+   table des composants de `index.md`.
+
+**Trouvé** : deux erreurs (numérotation de sections dans les deux fichiers),
+toutes deux détectées et corrigées avant livraison. Aucune incohérence de fond
+(schéma de données, contrats entre composants) détectée.
+
+**Action** : fichiers livrés cohérents. Point de vigilance conservé pour la
+suite : `11-backend-api.md` devra documenter précisément comment la dépendance
+d'authentification (`get_current_user`) est appliquée à chaque endpoint, comme
+annoncé dans `13-auth-multi-tenant.md` §5.
+
+---
+
+### 2026-07-31 — Ajout du suivi de consommation/coût LLM dans 09-stockage.md
+
+**Déclencheur** : demande d'ajout d'un suivi de la consommation en tokens et,
+éventuellement, des coûts d'API associés.
+
+**Modification** : ajout de la table `llm_calls` (§5.12), journalisant un
+enregistrement par appel LLM effectif (tokens in/out, coût estimé, fournisseur,
+modèle, composant appelant, run et contenu concerné).
+
+**Incohérence détectée pendant l'édition (auto-corrigée)** : le remplacement de
+texte pour insérer `llm_calls` a fait sauter par erreur le header
+`### 5.12 \`reviews\`` (devenu orphelin de titre). Détecté par relecture
+immédiate du fichier après édition, avant livraison. **Corrigé** : header
+restauré et renuméroté en `### 5.13`, toutes les sections suivantes
+(`publications`, `metrics`, `corrections`) renumérotées en conséquence
+(5.14 → 5.16). Vérifié ensuite par script (`grep` + `sort -n | uniq -c`) que la
+séquence 5.1 à 5.16 est complète, sans trou ni doublon.
+
+**Vérifié** :
+- Cohérence entre la liste des domaines (§3) et le détail des tables (§5) :
+  `llm_calls` bien référencée dans les deux.
+- Schéma relationnel simplifié (§6) et index recommandés (§7) mis à jour pour
+  inclure `llm_calls`.
+- Nouveau point de vigilance ajouté en §9 : `03-generation-article.md` et
+  `04-declinaison-sociale.md` devront chacun logger un enregistrement `llm_calls`
+  par appel réel (pas d'agrégation), condition nécessaire pour que
+  `07-mesure-performance.md` puisse calculer un coût par contenu/semaine/utilisateur.
+
+**Action** : fichier corrigé et re-livré, cohérent de bout en bout.
+
+---
+
+### 2026-07-31 — Rédaction de 09-stockage.md
+
+**Déclencheur** : premier fichier composant détaillé rédigé (schéma PostgreSQL
+multi-tenant), servant de référence de nommage pour tous les fichiers suivants.
+
+**Vérifié** :
+1. Les 15 liens `components/*.md` listés dans `index.md` (section 5) correspondent
+   exactement aux noms de fichiers utilisés en interne dans `09-stockage.md`
+   (section 9, "Points de vigilance pour les composants consommateurs").
+2. Cohérence du concept de thématique : `index.md` définit la thématique comme un
+   attribut de l'utilisateur (v1 : une thématique par utilisateur, périmètre
+   restreint `tech_numerique`). `09-stockage.md` traduit ça en deux colonnes sur
+   `users` (`theme_label`, `theme_scope`), sans introduire de table
+   séparée qui aurait suggéré une relation many-to-many — cohérent avec le choix v1.
+3. Les enums potentiellement partagés entre composants (`run_status`,
+   `content_status`, `publication_status`, `llm_provider`, `social_platform`,
+   `source_category`, `correction_type`) ont été centralisés dans une seule section
+   (§4) de `09-stockage.md`, pour éviter toute redéfinition divergente dans les
+   fichiers composants à venir.
+4. Le principe "pas de secret en base" (posé implicitement lors de l'échange sur
+   Scaleway Secret Manager) est respecté : `credential_references` ne stocke qu'un
+   identifiant de secret (`secret_manager_ref`), jamais de valeur.
+
+**Trouvé** : aucune incohérence avec `index.md`.
+
+**Action** : aucune correction nécessaire. Points de vigilance formalisés dans
+`09-stockage.md` §9, à recontrôler à chaque nouveau fichier composant rédigé.
+
+**Nouveau point de vigilance ajouté** : le champ `article_sources` est une table de
+jointure, pas une simple colonne — `01-veille.md` et `03-generation-article.md`
+devront tous deux la référencer de façon cohérente pour tracer quels signaux de
+veille ont nourri quel article.
+
+---
+
+### 2026-07-31 — Généralisation LLM multi-fournisseur dans index.md
+
+**Déclencheur** : ajout du principe "fournisseur LLM paramétrable" dans `index.md`
+(principes directeurs, stack, composants 3 et 14).
+
+**Vérifié** : recherche de toutes les occurrences de "Anthropic"/"API Anthropic" dans
+`index.md` pour m'assurer qu'aucune mention ne présentait Anthropic comme fournisseur
+unique/en dur, en contradiction avec le nouveau principe d'abstraction.
+
+**Trouvé** :
+- Objectif du système (section 1) : mentionnait encore "génération assistée par
+  l'API Anthropic" — incohérent avec le principe d'abstraction introduit juste après.
+- Schéma de flux (section 3), étape `generation-article` : mentionnait "appel API
+  Anthropic" — même incohérence.
+
+**Action** : les deux occurrences corrigées pour refléter l'interface d'abstraction
+multi-fournisseur, avec Anthropic comme fournisseur par défaut v1 (formulation
+alignée sur les principes directeurs et le tableau de stack).
+
+**Mentions conservées volontairement** (validées avec l'utilisateur) : les
+références à Anthropic comme fournisseur par défaut en v1 dans les principes
+directeurs, le tableau de stack, et les descriptions des composants 3 et 14 —
+cohérentes avec le principe "Anthropic par défaut, autres fournisseurs
+branchables ensuite".
+
+---
+
+## Points ouverts
+
+*(aucun point ouvert à ce stade)*
+
+## Points de vigilance à surveiller pour la suite
+
+À vérifier systématiquement lors de la rédaction des prochains fichiers composants :
+
+- **Contrat de sortie `generation-article` → entrée `declinaison-sociale`** : le
+  format exact de l'article produit (champs, structure) doit être identique à ce que
+  `declinaison-sociale` déclare consommer.
+- **Enums de statut partagés** : les statuts utilisés par `revue-humaine`
+  (ex. brouillon / en revue / validé / rejeté), `orchestration-jobs` (ex. étape en
+  cours / terminée / échouée) et `publication-api` (ex. en attente / publié / échec)
+  doivent être définis une seule fois dans `stockage` et réutilisés à l'identique
+  partout ailleurs — pas de redéfinition divergente dans un fichier composant.
+- **Nom des tables/entités** : dès que `09-stockage.md` sera écrit, tous les fichiers
+  composants ultérieurs (et `index.md` si besoin) devront utiliser exactement les
+  mêmes noms de tables/entités, pas de synonymes (ex. ne pas dire "sujet" dans un
+  fichier et "topic" dans un autre pour désigner la même entité).
+- **Interface d'abstraction LLM** : le contrat exact (méthodes, paramètres, format de
+  réponse) doit être défini une seule fois — probablement dans
+  `03-generation-article.md` — et réutilisé sans variation dans `14-configuration-secrets.md`
+  et `10-orchestration-jobs.md`.
+- **Granularité "par utilisateur" vs "par thématique"** : `index.md` introduit la
+  thématique comme un attribut de l'utilisateur (v1 : un utilisateur = une
+  thématique). À vérifier que `09-stockage.md`, `02-calendrier-editorial.md` et
+  `01-veille.md` respectent bien ce même modèle (pas de notion implicite de
+  "plusieurs thématiques par utilisateur" qui contredirait ce choix v1).
+- **Numérotation des sections/sous-sections** : après chaque édition qui insère
+  ou déplace une section (dans un fichier composant ou dans `09-stockage.md`),
+  vérifier systématiquement par script (`grep -n "^## "` ou `"^### "` + tri) que
+  la séquence est continue, sans trou ni doublon, avant de livrer le fichier —
+  deux erreurs de ce type ont déjà été commises et corrigées lors de la
+  rédaction (cf. entrées du 2026-07-31).
