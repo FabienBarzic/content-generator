@@ -72,6 +72,27 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = 60
     rate_limit_max_requests: int = 120
 
+    # --- Veille (`01-veille.md`) ---
+    # Secret d'infrastructure, global au systeme : cette cle n'est pas modelisee
+    # dans `credential_references`, table strictement scopee par `user_id`
+    # (#integration-technique-de-recherche).
+    web_search_api_key: str = ""
+    # Fenetre de fraicheur pour la recherche d'actualite chaude.
+    search_freshness_days: int = 14
+    # 3 a 5 requetes ciblees par run, jamais une requete generique unique
+    # (#mecanique-de-collecte-par-run). Le plafond borne aussi le cout : c'est
+    # le quota de requetes de recherche par run de
+    # `16-securite-transverse.md#synthese-des-risques-et-mitigations`.
+    search_queries_min: int = 3
+    search_queries_max: int = 5
+    search_results_per_query: int = 5
+    # Fenetre d'anti-repetition sur les URLs deja collectees.
+    monitoring_dedup_weeks: int = 8
+    # Longueur maximale du resume conserve — « resume court, jamais de citation
+    # longue » (contrainte copyright de `09-stockage.md`, table
+    # `monitoring_signals`).
+    monitoring_summary_max_chars: int = 500
+
     # --- Quota de declenchement manuel de run ---
     # `11-backend-api.md#runs-orchestration` impose un quota « par utilisateur
     # et par periode » sans le chiffrer, et la synthese securite non plus.
