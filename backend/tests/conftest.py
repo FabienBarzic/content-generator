@@ -9,24 +9,36 @@ s'applique pas fait echouer la suite, pas seulement le deploiement.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from pathlib import Path
+import os
 
-import pytest
-from alembic import command
-from alembic.config import Config
-from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, text
-from sqlalchemy.engine import URL, make_url
-from sqlalchemy.orm import Session, sessionmaker
+# Fixe l'environnement **avant** le premier import de `app.config`, dont les
+# parametres sont mis en cache des leur premiere lecture.
+#
+# Raison d'etre : la suite tournait en `local` sur les postes de developpement
+# et en `ci` sur le runner, deux configurations differentes — l'attribut
+# `Secure` des cookies de session n'etait actif que dans la seconde. Un defaut
+# qui passait en local echouait donc en CI. Epingler la valeur supprime la
+# divergence a la racine, plutot que de compter sur la vigilance.
+os.environ["APP_ENV"] = "ci"
 
-from app import db as app_db
-from app.config import get_settings
-from app.db import Base
-from app.main import create_app
-from app.services.email import RecordingEmailSender, get_email_sender
-from app.services.providers import StubOAuthClient, get_oauth_client
-from app.services.secrets import LocalSecretStore, get_secret_store
+from collections.abc import Iterator  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pytest  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import Engine, create_engine, text  # noqa: E402
+from sqlalchemy.engine import URL, make_url  # noqa: E402
+from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
+
+from app import db as app_db  # noqa: E402
+from app.config import get_settings  # noqa: E402
+from app.db import Base  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.services.email import RecordingEmailSender, get_email_sender  # noqa: E402
+from app.services.providers import StubOAuthClient, get_oauth_client  # noqa: E402
+from app.services.secrets import LocalSecretStore, get_secret_store  # noqa: E402
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -172,7 +184,13 @@ def client(
     app.dependency_overrides[get_secret_store] = lambda: secret_store
     app.dependency_overrides[get_oauth_client] = lambda: oauth_client
 
-    with TestClient(app) as test_client:
+    # Base HTTPS et non HTTP : les cookies de session portent l'attribut
+    # `Secure` des que l'environnement n'est pas `local`
+    # (`13-auth-multi-tenant.md#connexion`), et un client parlant en clair ne
+    # les renverrait jamais. La suite echouait donc en CI (`APP_ENV=ci`) tout
+    # en passant en local — et les tests s'executent desormais dans les
+    # conditions de transport reelles de la production.
+    with TestClient(app, base_url="https://testserver") as test_client:
         yield test_client
 
     app.dependency_overrides.clear()

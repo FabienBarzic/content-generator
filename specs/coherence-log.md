@@ -101,9 +101,27 @@ Manager. La rotation du refresh met les deux valeurs à jour atomiquement, alors
 que deux entrées séparées pourraient se désynchroniser si l'écriture échouait
 entre les deux.
 
+**Second angle mort du harnais, révélé par la CI** : la suite passait en local
+et échouait sur le runner, avec 17 tests en 401. Cause : les postes de
+développement tournaient en `APP_ENV=local` et le runner en `ci`, or l'attribut
+`Secure` des cookies de session n'est actif que hors `local`. Un client de test
+parlant en clair ne renvoie jamais un cookie `Secure` — la session était donc
+perdue à chaque requête, mais uniquement en CI.
+
+Même famille que le défaut de commit : le harnais ne reproduisait pas les
+conditions réelles. Corrigé sur deux plans — le client de test parle désormais
+en HTTPS (donc dans les conditions de transport de la production), et
+`APP_ENV` est épinglé dans `conftest.py` avant le premier import de la
+configuration, pour que local et CI ne puissent plus diverger.
+
+**Enseignement** : « ça passe en local » ne vaut que si local et CI partagent
+la même configuration. Une divergence d'environnement entre les deux est un
+angle mort au même titre qu'une dépendance substituée à tort.
+
 **Vérifié** : 79 tests dont une catégorie d'isolation multi-tenant dédiée et une
 catégorie de sémantique transactionnelle, aller-retour complet des migrations,
-`alembic check` sans dérive, ruff, mypy strict.
+`alembic check` sans dérive, ruff, mypy strict — et la suite rejouée sous les
+deux valeurs d'`APP_ENV` avant épinglage.
 
 ---
 
