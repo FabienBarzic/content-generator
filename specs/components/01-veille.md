@@ -66,11 +66,33 @@ récapitulatif des mitigations concernées (injection de prompt côté
 
 ## 6. Intégration technique de recherche {#integration-technique-de-recherche}
 
-- Réalisée via une **API de recherche web tierce dédiée** (ex. Brave Search
-  API, Serper, Bing Search — choix d'implémentation à trancher lors du
-  développement, sans impact sur le schéma), appelée directement par le code
-  d'orchestration, indépendamment du fournisseur LLM configuré par
+- Réalisée via une **API de recherche web tierce dédiée**, appelée directement
+  par le code d'orchestration, indépendamment du fournisseur LLM configuré par
   l'utilisateur pour la génération.
+
+**Fournisseur retenu : Tavily** (arbitré à l'implémentation, cf.
+`coherence-log.md`). Deux raisons : un mode `news` avec filtrage temporel, qui
+correspond directement à la catégorie `actualite_chaude` ; et un résumé fourni
+avec chaque résultat, ce qui évite d'aller chercher les pages nous-mêmes — et
+donc de rouvrir le risque SSRF que
+`16-securite-transverse.md#points-sans-proprietaire-naturel-unique` signale
+précisément pour ce cas.
+
+**Correction** : les versions antérieures de ce fichier citaient *Bing Search*
+comme option. Les API Bing Search ont été **décommissionnées le 11 août 2025**
+et ne sont plus disponibles. *Brave Search* a également été écartée : ses
+conditions standard interdisent de stocker les résultats, ce qui est
+incompatible avec `monitoring_signals` et avec la traçabilité permanente
+qu'exige `article_sources` ; les droits de stockage n'existent qu'en tier
+Enterprise sur devis.
+
+**Routage par intention** : l'interface de recherche n'est pas paramétrée par
+un fournisseur mais par une **intention** — fraîcheur (`actualite_chaude`) ou
+profondeur sémantique (`signal_terrain`). Un fournisseur unique excelle
+rarement aux deux. En v1 les deux intentions pointent vers Tavily ; brancher un
+moteur sémantique (Exa par exemple) pour le fond ne demandera qu'une entrée de
+table de routage, sans toucher aux appelants. Même discipline que l'interface
+LLM multi-fournisseur d'`index.md#principes-directeurs`.
 - Credential associé : une clé d'API de recherche web **globale au système**
   (secret d'infrastructure, pas un choix laissé à l'utilisateur). Contrairement
   aux credentials LLM/OAuth qui sont propres à chaque utilisateur et modélisés

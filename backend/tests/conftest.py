@@ -105,16 +105,27 @@ def bind_application_to_test_database(test_engine: Engine) -> None:
     app_db.SessionLocal.configure(bind=test_engine)
 
 
+# Tables de reference, alimentees par une migration de seed et partagees entre
+# tous les utilisateurs : les tronquer effacerait le catalogue de sources des
+# le premier test (`01-veille.md#perimetre-v1`). Ce ne sont pas des donnees de
+# tenant, elles n'ont pas a etre nettoyees entre les tests.
+SEEDED_TABLES = frozenset({"sources"})
+
+
 @pytest.fixture(autouse=True)
 def clean_database(test_engine: Engine) -> None:
-    """Vide toutes les tables avant chaque test.
+    """Vide les tables de donnees avant chaque test.
 
     L'application committant reellement, l'isolation ne peut plus reposer sur
     un rollback : elle repose sur un nettoyage. Effectue **avant** le test et
     non apres, pour ne pas entrer en conflit avec une transaction encore
     ouverte en fin de test.
     """
-    table_names = ", ".join(f'"{table.name}"' for table in Base.metadata.sorted_tables)
+    table_names = ", ".join(
+        f'"{table.name}"'
+        for table in Base.metadata.sorted_tables
+        if table.name not in SEEDED_TABLES
+    )
     with test_engine.begin() as connection:
         connection.execute(text(f"TRUNCATE {table_names} RESTART IDENTITY CASCADE"))
 

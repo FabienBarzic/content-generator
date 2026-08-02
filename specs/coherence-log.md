@@ -19,6 +19,71 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-02 — Jalon 4 : veille, et une option de spec devenue caduque
+
+**Déclencheur** : implémentation de `01-veille.md`, qui laissait explicitement
+le choix du fournisseur de recherche « à trancher lors du développement ».
+
+**La spec citait une option qui n'existait déjà plus.** Elle proposait *Brave
+Search API, Serper, Bing Search*. Or Microsoft a décommissionné les API Bing
+Search le **11 août 2025**, soit près d'un an avant la rédaction de ce fichier
+(2026-07-31). Enseignement de méthode : une spec qui nomme des fournisseurs
+tiers vieillit à leur rythme, pas au sien. Toute recommandation d'outil externe
+mérite d'être revérifiée au moment de l'implémenter, jamais reprise telle
+quelle.
+
+**Brave écartée pour une raison non tarifaire.** Ses conditions standard
+interdisent « storing, caching, or creating a database of search results »
+hors stockage transitoire. Or `monitoring_signals` persiste titre/URL/résumé,
+l'anti-répétition les relit sur huit semaines, et `article_sources` les
+référence **définitivement** pour la traçabilité du sourcing exigée par
+`03-generation-article.md#contrat-de-sortie`. Les droits de stockage existent
+mais en tier Enterprise sur devis. C'est le critère qui a décidé — pas le prix,
+qui est négligeable à notre volume (~260 requêtes par utilisateur et par an,
+soit quelques dizaines d'euros par an pour cent utilisateurs).
+
+**Tavily retenue** : mode `news` avec filtrage temporel, correspondant
+directement à `actualite_chaude` ; et résumé fourni avec chaque résultat, ce
+qui évite d'aller chercher les pages nous-mêmes. Ce second point ferme le
+risque SSRF que `16-securite-transverse.md#points-sans-proprietaire-naturel-unique`
+signalait comme conditionnel — il reste théorique tant qu'on ne fetche rien.
+
+**Décision de conception issue d'une remarque de l'utilisateur** : l'interface
+n'est pas paramétrée par un fournisseur mais par une **intention** de recherche
+(fraîcheur vs profondeur sémantique). Un moteur unique excelle rarement aux
+deux, et l'intention mappe sur les catégories déjà spécifiées
+(`actualite_chaude` → fraîcheur, `signal_terrain` → fond). En v1 les deux
+pointent vers Tavily ; brancher Exa pour le fond ne demandera qu'une entrée de
+table de routage. Même discipline que l'interface LLM multi-fournisseur
+d'`index.md#principes-directeurs`, et application directe de la règle de
+`meta.md` : prévoir l'abstraction au point de variabilité identifié, pas
+l'implémentation.
+
+**Neutralisation du contenu externe** : les résultats sont assainis à
+l'ingestion — caractères de contrôle retirés, marqueurs d'instruction
+neutralisés, résumé tronqué (contrainte copyright). Ce n'est **pas** la
+protection principale contre l'injection de prompt, qui reste la délimitation
+stricte à l'assemblage du prompt côté `03-generation-article.md` ; c'est de la
+défense en profondeur au sens de
+`16-securite-transverse.md#principes-transverses-ne-se-rattachent-a-aucun`.
+Chercher à « détecter une attaque » serait voué à l'échec ; on retire seulement
+ce qui n'a aucune raison d'être dans un titre ou un résumé.
+
+**Défaut attrapé en cours de route** : l'adaptateur importait `httpx`, module
+qui n'est plus installé depuis la bascule vers `httpx2` au jalon 0 — l'appel
+aurait planté en production. Révélé par une vérification d'import, pas par les
+tests : aucun ne touche l'adaptateur réel, par construction.
+
+**Harnais ajusté** : `sources` est désormais exclue du `TRUNCATE` entre tests.
+C'est une table de référence alimentée par migration de seed et partagée entre
+tous les utilisateurs, pas une donnée de tenant — la vider effaçait le
+catalogue dès le premier test.
+
+**Vérifié** : 169 tests, catalogue de 12 sources seedé, `alembic check` sans
+dérive, ruff, mypy strict.
+
+---
+
 ### 2026-08-02 — Jalon 3 : backend API, contrat OpenAPI complet, rate limiting
 
 **Déclencheur** : implémentation de `11-backend-api.md`, et reprise du constat
