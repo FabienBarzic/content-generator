@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = 60
     rate_limit_max_requests: int = 120
 
+    # --- Quota de declenchement manuel de run ---
+    # `11-backend-api.md#runs-orchestration` impose un quota « par utilisateur
+    # et par periode » sans le chiffrer, et la synthese securite non plus.
+    # Valeur retenue : de quoi tester et rattraper un run rate sans ouvrir un
+    # abus de cout, le cycle nominal restant hebdomadaire.
+    manual_run_quota: int = 3
+    manual_run_quota_window_days: int = 7
+
     @property
     def cookies_require_https(self) -> bool:
         """Positionne l'attribut `Secure` des cookies de session.

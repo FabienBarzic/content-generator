@@ -19,6 +19,54 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-02 — Jalon 3 : backend API, contrat OpenAPI complet, rate limiting
+
+**Déclencheur** : implémentation de `11-backend-api.md`, et reprise du constat
+I1 laissé ouvert par l'audit du jalon 2 (rate limiting limité au login).
+
+**Valeur de quota tranchée** : `11-backend-api.md#runs-orchestration` imposait
+un quota de déclenchements manuels « par utilisateur et par période » sans le
+chiffrer, et la synthèse sécurité non plus. Retenu : **3 par 7 jours
+glissants**, paramétrable. Documenté dans la spec plutôt que laissé dans le
+code seul, puisque c'est une décision de produit autant que technique.
+
+**Contrat OpenAPI complet dès ce jalon** : les endpoints des composants non
+encore écrits (articles, posts sociaux, revue, publication, mesure) sont
+déclarés et répondent 501, avec le nom du composant qui les implémentera. Le
+frontend génère ses types depuis ce schéma
+(`17-pratiques-ingenierie.md#dry`) : sans cela, chaque jalon ultérieur
+casserait le contrat côté frontend. À retirer au fur et à mesure — un 501 qui
+survit à l'implémentation de son composant serait pire que rien.
+
+Un test vérifie aussi l'**absence** de `/articles/{id}/metrics` : cette absence
+est volontaire (`11-backend-api.md#mesure-de-performance-et-couts`, aucune
+métrique d'article en v1 faute de mécanisme de diffusion), et sans test elle
+serait « complétée » un jour par symétrie avec les posts sociaux.
+
+**Défaut trouvé en écrivant les tests du rate limiting** : l'incrément du
+compteur était annulé par le rollback dès que la requête échouait ensuite —
+donc seules les requêtes **réussies** étaient comptées, et un attaquant
+martelant des routes protégées sans jeton n'aurait jamais été limité. Le
+commit est désormais inconditionnel, avant même l'évaluation du seuil.
+
+C'est la troisième manifestation du même piège dans ce projet, après le défaut
+de commit global et les écritures de sécurité sur chemin d'erreur du jalon 2.
+Règle à retenir : **toute écriture à but de sécurité doit être committée
+indépendamment du sort de la requête**, parce que c'est précisément quand la
+requête échoue qu'elle a de la valeur.
+
+**Test corrigé au passage** : `test_a_failed_login_increments_a_persisted_counter`
+sommait toutes les lignes de `rate_limit_counters` ; l'arrivée du compteur
+général l'a fait passer de 2 à 5. L'assertion est désormais filtrée sur la clé
+de verrouillage. Un test trop large finit toujours par mesurer autre chose que
+ce qu'il prétend.
+
+**Vérifié** : 122 tests, contrat OpenAPI couvrant les 35 endpoints spécifiés
+plus `/health` et la suppression RGPD, `alembic check` sans dérive, ruff, mypy
+strict.
+
+---
+
 ### 2026-08-02 — Jalon 2 : audit de sécurité et refonte du harnais de tests
 
 **Déclencheur** : implémentation de `13-auth-multi-tenant.md` et

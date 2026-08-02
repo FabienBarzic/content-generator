@@ -72,7 +72,14 @@ class TestFailedRequestsStillPersistSecurityWrites:
         client.post("/auth/login", json={**ALICE, "password": "mauvais"})
 
         with fresh_session(test_engine) as session:
-            total = session.scalar(select(func.sum(RateLimitCounter.count)))
+            # Filtre sur la cle de verrouillage : depuis l'ajout du rate
+            # limiting general, la table porte aussi un compteur par requete,
+            # qu'une somme globale melangerait a celui des echecs.
+            total = session.scalar(
+                select(func.sum(RateLimitCounter.count)).where(
+                    RateLimitCounter.key == f"login:{ALICE['email']}"
+                )
+            )
         assert total == 2, "le compteur d'echecs n'a pas survecu a la reponse 401"
 
     def test_a_failed_login_leaves_an_audit_trail(

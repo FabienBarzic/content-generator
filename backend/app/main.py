@@ -8,10 +8,21 @@ retape manuellement cote frontend.
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.errors import register_error_handlers
-from app.routers import account, auth, credentials, health
+from app.middleware import enforce_rate_limit
+from app.routers import (
+    account,
+    auth,
+    corrections,
+    credentials,
+    editorial_topics,
+    health,
+    me,
+    placeholders,
+    runs,
+)
 
 
 def create_app() -> FastAPI:
@@ -23,6 +34,11 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Generateur de contenu marketing IA",
         version="0.1.0",
+        # Le rate limiting est declare au niveau de l'application, pas route par
+        # route : `11-backend-api.md#principes` l'exige sur l'ensemble des
+        # endpoints, et une declaration par route finirait tot ou tard par en
+        # oublier une.
+        dependencies=[Depends(enforce_rate_limit)],
     )
 
     register_error_handlers(app)
@@ -30,6 +46,11 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(credentials.router)
     app.include_router(account.router)
+    app.include_router(me.router)
+    app.include_router(editorial_topics.router)
+    app.include_router(runs.router)
+    app.include_router(corrections.router)
+    app.include_router(placeholders.router)
 
     return app
 
