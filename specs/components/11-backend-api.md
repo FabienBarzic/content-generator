@@ -88,6 +88,12 @@ l'isolation multi-tenant définie dans `13-auth-multi-tenant.md`.
 | GET | `/runs/{id}` | Détail d'un run : `status`, `current_step`, horodatages, erreur éventuelle |
 | POST | `/runs/trigger` | **v1 optionnel** — déclenchement manuel d'un run hors cron (utile pour test/démo), appelle l'API Scaleway Serverless Jobs pour lancer une exécution immédiate. **Quota** : limité par utilisateur et par période (cf. `16-securite-transverse.md#synthese-des-risques-et-mitigations` (table de synthèse)), 429 si dépassé |
 
+**Valeur du quota** : 3 déclenchements manuels par période de 7 jours
+glissants, paramétrable en configuration. Ce chiffre n'était pas fixé par les
+specs ; il a été arrêté à l'implémentation pour laisser de quoi tester et
+rattraper un run raté sans ouvrir un abus de coût, le cycle nominal restant
+hebdomadaire.
+
 ### 3.6 Articles {#articles}
 
 | Méthode | Route | Description |

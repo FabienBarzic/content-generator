@@ -166,18 +166,13 @@ def oauth_client() -> StubOAuthClient:
     return StubOAuthClient()
 
 
-@pytest.fixture
-def client(
+def _build_client(
     email_sender: RecordingEmailSender,
     secret_store: LocalSecretStore,
     oauth_client: StubOAuthClient,
+    *,
+    raise_server_exceptions: bool,
 ) -> Iterator[TestClient]:
-    """Client HTTP exercant la vraie couche transactionnelle de l'application.
-
-    Seules les dependances **externes** (email, secrets, OAuth) sont
-    substituees : aucun test ne joint un service reel, mais chaque test
-    verifie le vrai comportement de commit et de rollback.
-    """
     app = create_app()
 
     app.dependency_overrides[get_email_sender] = lambda: email_sender
@@ -190,7 +185,48 @@ def client(
     # les renverrait jamais. La suite echouait donc en CI (`APP_ENV=ci`) tout
     # en passant en local — et les tests s'executent desormais dans les
     # conditions de transport reelles de la production.
-    with TestClient(app, base_url="https://testserver") as test_client:
+    with TestClient(
+        app,
+        base_url="https://testserver",
+        raise_server_exceptions=raise_server_exceptions,
+    ) as test_client:
         yield test_client
 
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(
+    email_sender: RecordingEmailSender,
+    secret_store: LocalSecretStore,
+    oauth_client: StubOAuthClient,
+) -> Iterator[TestClient]:
+    """Client HTTP exercant la vraie couche transactionnelle de l'application.
+
+    Seules les dependances **externes** (email, secrets, OAuth) sont
+    substituees : aucun test ne joint un service reel, mais chaque test
+    verifie le vrai comportement de commit et de rollback.
+
+    Les exceptions serveur sont relancees : un 500 inattendu doit faire echouer
+    le test avec sa trace, pas se cacher derriere une reponse.
+    """
+    yield from _build_client(
+        email_sender, secret_store, oauth_client, raise_server_exceptions=True
+    )
+
+
+@pytest.fixture
+def client_reading_error_responses(
+    email_sender: RecordingEmailSender,
+    secret_store: LocalSecretStore,
+    oauth_client: StubOAuthClient,
+) -> Iterator[TestClient]:
+    """Client qui laisse passer la reponse 500 au lieu de relancer l'exception.
+
+    Reserve aux tests qui verifient le **format** d'une erreur non prevue :
+    `11-backend-api.md#principes` impose `{error_code, message}` a toute erreur
+    HTTP, et cela ne se verifie qu'en lisant la reponse reellement renvoyee.
+    """
+    yield from _build_client(
+        email_sender, secret_store, oauth_client, raise_server_exceptions=False
+    )
