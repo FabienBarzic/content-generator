@@ -19,6 +19,112 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-02 — Jalon 2 : audit de sécurité et refonte du harnais de tests
+
+**Déclencheur** : implémentation de `13-auth-multi-tenant.md` et
+`14-configuration-secrets.md`, puis passage obligatoire du sous-agent
+`security-auditor` prévu par `CLAUDE.md` pour tout jalon touchant
+l'authentification, les secrets ou OAuth.
+
+**Défaut critique trouvé — et ce qu'il révèle sur la méthode** : le backend ne
+committait aucune transaction. `get_session` cédait la session puis la fermait,
+ce qui annule la transaction. En production, aucune écriture n'aurait survécu à
+une requête : ni compte créé, ni compteur de verrouillage, ni `audit_log`, ni
+`one_time_tokens` — donc verrouillage brute-force et `state` OAuth inopérants.
+
+Le point important n'est pas l'oubli du `commit()`, c'est que **61 tests
+passaient**. Le harnais injectait la session transactionnelle du test dans
+l'application via `dependency_overrides` : les assertions lisaient des données
+jamais committées, dans la transaction du test lui-même. Le harnais était
+structurellement aveugle à toute la sémantique transactionnelle.
+
+Règle qui en découle, à ne pas réapprendre : **ne jamais substituer la couche
+transactionnelle dans un test d'API**. Substituer les dépendances *externes*
+(email, secrets, OAuth), oui — c'est ce qu'exige
+`17-pratiques-ingenierie.md#interface-llm-mockable`. La transaction, non : c'est
+le comportement qu'on cherche à vérifier. Le harnais pointe désormais la
+fabrique de sessions de l'application vers la base de test et nettoie par
+`TRUNCATE` entre les tests.
+
+**Validation du correctif** : le défaut a été volontairement réintroduit pour
+vérifier que la suite le détecte — 28 échecs, contre zéro avec l'ancien
+harnais. Un test de régression qui ne tombe pas quand on remet le bug ne prouve
+rien.
+
+**Écritures sur chemin d'erreur** : conséquence non évidente du commit en fin de
+requête — le compteur de tentatives échouées et les entrées `audit_log` de
+rejet doivent survivre à une réponse 4xx, alors qu'une exception déclenche le
+rollback. Ces écritures committent donc explicitement avant de lever. C'est
+documenté dans `app/db.py` et sur chaque site concerné.
+
+**Autres constats corrigés dans le même jalon** :
+- Les doublures de développement (magasin de secrets en mémoire, expéditeur
+  d'emails qui journalise le jeton de réinitialisation en clair, client OAuth
+  qui ne révoque rien, validateur de clé API permissif) étaient les
+  dépendances **par défaut en production**. Elles échouent désormais hors
+  environnement de développement — *fail closed* plutôt que dégradation
+  silencieuse.
+- Le validateur de `JWT_SECRET` ne contrôlait que la longueur : le placeholder
+  de `.env.example` le passait. Une clé publiquement connue permet de forger un
+  jeton pour n'importe quel `user_id`, sans trace distinguable dans
+  `audit_log`.
+- Verrouillage brute-force contournable par concurrence (lecture puis décision
+  puis incrément). L'incrément atomique tranche désormais sur la valeur
+  retournée.
+- Révocation OAuth sautée silencieusement si le secret était illisible : le
+  credential passait à `revoked` sans que la plateforme soit prévenue, ce que
+  `14-configuration-secrets.md#revocation-manuelle` désigne précisément comme
+  insuffisant. L'échec est maintenant audité et remonté, la référence
+  conservée.
+- Énumération de comptes par mesure du temps de réponse : un hash factice est
+  vérifié quand l'email est inconnu, pour que les deux cas coûtent pareil.
+- `users.email` unique de façon sensible à la casse — deux comptes possibles
+  pour la même boîte. Normalisation applicative **et** index unique
+  fonctionnel sur `lower(email)` (migration 0003).
+
+**Point resté ouvert, par décision** : le rate limiting général sur l'ensemble
+de l'API (`11-backend-api.md#principes`) n'est pas implémenté dans ce jalon. Les
+primitives existent, seul le verrouillage de connexion est câblé. Reporté au
+jalon `backend-api`, où les endpoints à protéger existeront réellement.
+
+**Déviation assumée par rapport à la lettre de la spec** :
+`14-configuration-secrets.md#tokens-oauth-linkedin-twitter-x` demande un `state`
+« aléatoire, **signé**, à usage unique ». L'implémentation utilise un jeton
+opaque de 32 octets dont seul le hash est stocké, avec index unique. C'est un
+renforcement, pas un affaiblissement — un `state` non émis par le backend ne
+peut pas exister en base — mais la divergence est tracée ici plutôt que laissée
+implicite.
+
+**Choix d'implémentation tranché** (la spec le déléguait explicitement) : les
+jetons OAuth access + refresh sont écrits dans **une seule** entrée Secret
+Manager. La rotation du refresh met les deux valeurs à jour atomiquement, alors
+que deux entrées séparées pourraient se désynchroniser si l'écriture échouait
+entre les deux.
+
+**Second angle mort du harnais, révélé par la CI** : la suite passait en local
+et échouait sur le runner, avec 17 tests en 401. Cause : les postes de
+développement tournaient en `APP_ENV=local` et le runner en `ci`, or l'attribut
+`Secure` des cookies de session n'est actif que hors `local`. Un client de test
+parlant en clair ne renvoie jamais un cookie `Secure` — la session était donc
+perdue à chaque requête, mais uniquement en CI.
+
+Même famille que le défaut de commit : le harnais ne reproduisait pas les
+conditions réelles. Corrigé sur deux plans — le client de test parle désormais
+en HTTPS (donc dans les conditions de transport de la production), et
+`APP_ENV` est épinglé dans `conftest.py` avant le premier import de la
+configuration, pour que local et CI ne puissent plus diverger.
+
+**Enseignement** : « ça passe en local » ne vaut que si local et CI partagent
+la même configuration. Une divergence d'environnement entre les deux est un
+angle mort au même titre qu'une dépendance substituée à tort.
+
+**Vérifié** : 79 tests dont une catégorie d'isolation multi-tenant dédiée et une
+catégorie de sémantique transactionnelle, aller-retour complet des migrations,
+`alembic check` sans dérive, ruff, mypy strict — et la suite rejouée sous les
+deux valeurs d'`APP_ENV` avant épinglage.
+
+---
+
 ### 2026-08-01 — Jalon 1 : implémentation du schéma, deux tables ajoutées
 
 **Déclencheur** : implémentation de `09-stockage.md` (jalon 1). Trois écarts

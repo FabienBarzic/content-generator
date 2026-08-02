@@ -49,7 +49,7 @@ def _next(prefix: str) -> str:
 
 def make_user(session: Session, **overrides: object) -> User:
     defaults = {
-        "email": f"{_next('user')}@example.test",
+        "email": f"{_next('user')}@example.com",
         "password_hash": "argon2-hash-de-test",
         "theme_label": "L'IA et son adoption en entreprise",
         "default_llm_provider": LLMProvider.ANTHROPIC,

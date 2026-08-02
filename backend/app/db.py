@@ -53,9 +53,25 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 
 def get_session() -> Iterator[Session]:
-    """Dependance FastAPI fournissant une session par requete."""
+    """Dependance FastAPI fournissant une session par requete.
+
+    La transaction est **committee** si la requete aboutit, annulee sinon.
+    Sans ce commit, `Session.close()` annulerait silencieusement toute
+    l'ecriture : le code passerait les tests et ne persisterait rien en
+    production.
+
+    Attention : les ecritures qui doivent survivre a une reponse d'erreur —
+    compteur de tentatives echouees, entrees `audit_log` de rejet — ne peuvent
+    pas s'appuyer sur ce commit, puisqu'une exception declenche le rollback.
+    Elles committent explicitement avant de lever (cf. `services/auth.py` et
+    `services/credentials.py`).
+    """
     session = SessionLocal()
     try:
         yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
     finally:
         session.close()

@@ -23,6 +23,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -64,6 +65,12 @@ class User(UUIDPrimaryKey, Base):
             f"theme_scope = '{THEME_SCOPE_V1}'",
             name="theme_scope_v1",
         ),
+        # Unicite insensible a la casse : sans cet index, `Alice@example.com` et
+        # `alice@example.com` seraient deux comptes distincts pour la meme
+        # boite (constat I4 de l'audit du jalon 2). La normalisation est aussi
+        # faite cote schemas Pydantic ; l'index la garantit meme pour une
+        # ecriture qui contournerait l'API.
+        Index("uq_users_email_lower", text("lower(email)"), unique=True),
     )
 
 

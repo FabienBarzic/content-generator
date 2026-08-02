@@ -150,10 +150,10 @@ class TestEnums:
 
 class TestConstraints:
     def test_user_email_is_unique(self, db_session: Session) -> None:
-        factories.make_user(db_session, email="doublon@example.test")
+        factories.make_user(db_session, email="doublon@example.com")
 
         with pytest.raises(IntegrityError), db_session.begin_nested():
-            factories.make_user(db_session, email="doublon@example.test")
+            factories.make_user(db_session, email="doublon@example.com")
 
     def test_theme_scope_is_restricted_to_the_v1_value(
         self, db_session: Session

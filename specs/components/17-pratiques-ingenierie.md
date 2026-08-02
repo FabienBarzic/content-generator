@@ -79,7 +79,28 @@ Aucun test unitaire ou d'intégration ne doit appeler un fournisseur LLM réel
 être substituée par un double de test dès le départ. Bénéfices : tests
 rapides, déterministes, sans coût ni dépendance réseau.
 
-### 3.6 Données de test {#donnees-de-test}
+### 3.6 Ne jamais substituer la couche transactionnelle {#ne-jamais-substituer-la-couche-transactionnelle}
+
+Un test d'API doit exercer le **vrai** cycle de vie transactionnel de
+l'application — sa vraie session, son vrai commit, son vrai rollback. Seules
+les dépendances **externes** (fournisseur LLM, envoi d'email, magasin de
+secrets, plateformes OAuth) sont substituées par des doubles.
+
+Cette règle vient d'un défaut réel du jalon 2, documenté dans
+`coherence-log.md` : le harnais injectait la session transactionnelle du test
+dans l'application, si bien que les assertions lisaient des données jamais
+committées. Le backend ne committait rien du tout — 61 tests passaient sur un
+système qui n'aurait persisté aucune écriture en production.
+
+Corollaire pratique : l'isolation entre tests repose alors sur un **nettoyage**
+(`TRUNCATE`) et non sur un rollback englobant, puisque l'application commite
+réellement.
+
+Corollaire de vérification : un correctif de ce type doit être validé en
+**réintroduisant volontairement le défaut** pour confirmer que la suite tombe.
+Un test de régression qui reste vert quand on remet le bug ne prouve rien.
+
+### 3.7 Données de test {#donnees-de-test}
 
 Fixtures/factories plutôt que données codées en dur répétées dans chaque
 test (DRY appliqué aux tests eux-mêmes). Base de données de test éphémère par
