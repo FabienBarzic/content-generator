@@ -20,6 +20,7 @@ from app.dependencies import CurrentUser
 from app.errors import ApiError
 from app.models import EditorialTopic
 from app.schemas.editorial import (
+    ALLOWED_TRANSITIONS,
     TopicCreate,
     TopicResponse,
     TopicStatus,
@@ -64,6 +65,26 @@ def _get_owned_topic(
             message="Sujet introuvable.",
         )
     return topic
+
+
+def _apply_status(topic: EditorialTopic, target: TopicStatus) -> None:
+    """Applique un changement de statut, si la transition est autorisee.
+
+    Valider la transition et non le seul etat de depart : sans cela, un sujet
+    `planifie` pouvait revenir a `a_traiter` puis etre supprime, contournant la
+    garde de suppression en deux appels.
+    """
+    current = TopicStatus(topic.status)
+    if target == current:
+        return
+
+    if target not in ALLOWED_TRANSITIONS[current]:
+        raise ApiError(
+            status_code=409,
+            error_code="invalid_status_transition",
+            message=f"Transition {current.value} vers {target.value} interdite.",
+        )
+    topic.status = target.value
 
 
 @router.get("")
@@ -121,7 +142,7 @@ def update_topic(
     if payload.weight is not None:
         topic.weight = payload.weight
     if payload.status is not None:
-        topic.status = payload.status.value
+        _apply_status(topic, payload.status)
 
     session.flush()
     return _to_response(topic)

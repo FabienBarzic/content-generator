@@ -61,7 +61,50 @@ général l'a fait passer de 2 à 5. L'assertion est désormais filtrée sur la 
 de verrouillage. Un test trop large finit toujours par mesurer autre chose que
 ce qu'il prétend.
 
-**Vérifié** : 122 tests, contrat OpenAPI couvrant les 35 endpoints spécifiés
+**Audit de sécurité** : aucun constat critique — le socle du jalon 2 a tenu.
+Deux constats importants et huit mineurs, tous traités dans la même branche.
+
+- **I-1 — quota et garde « un seul run actif » contournables par
+  concurrence.** Les deux étaient des `SELECT` suivis d'un `INSERT`, sans
+  verrou : une rafale créait autant de runs que de requêtes, donc autant de
+  pipelines LLM facturés. Le quota étant l'unique mitigation du risque « abus
+  de coût via déclenchement manuel », le contourner revenait à ne pas l'avoir.
+  Correction retenue : **index unique partiel** `runs(user_id) WHERE status IN
+  ('pending','running','waiting_review')` plutôt qu'un verrou applicatif —
+  l'invariant devient vrai quelle que soit la voie d'écriture, y compris le
+  futur job d'orchestration. Effet de bord utile : un utilisateur ne pouvant
+  avoir qu'un run en vol, ses déclenchements sont nécessairement séquentiels,
+  ce qui ferme aussi la course sur le comptage du quota.
+- **I-2 — la clé de rate limiting s'effondrait pour tout le trafic non
+  authentifié.** Derrière le load balancer, `request.client.host` vaut
+  l'adresse du proxy : un seul compteur pour toute la plateforme. Le point le
+  plus grave, que la rédaction initiale n'avait pas vu : **`/auth/refresh` en
+  fait partie**, l'access token y étant expiré par définition. Le
+  renouvellement de session de tous les utilisateurs passait par cette clé
+  unique. Corrigé en dérivant la clé de l'empreinte du refresh token — stable
+  par session, sans requête en base.
+
+**Reste ouvert, documenté dans le code comme prérequis du jalon `deploiement`** :
+la confiance des proxys. Brancher `ProxyHeadersMiddleware` sans liste explicite
+de proxys de confiance serait **pire** que le défaut actuel, `X-Forwarded-For`
+étant contrôlé par le client — un attaquant obtiendrait un nombre illimité de
+clés et une évasion totale.
+
+**Mineurs corrigés** : transitions de statut des `editorial_topics` validées
+(la garde de suppression se contournait en deux appels) ; handler d'exception
+générique, sans lequel une violation de clé étrangère sortait en 500 texte brut
+hors du format homogène ; onboarding vérifié avant déclenchement de run ;
+bornes hautes et `extra="forbid"` sur les schémas.
+
+**Fragilité de couverture relevée par l'audit, et corrigée structurellement** :
+l'authentification des treize endpoints déclarés en 501 tenait à un paramètre
+`current_user` par ailleurs inutilisé — une passe de lint sur les arguments
+morts l'aurait supprimée sans qu'aucun test n'échoue, et seuls 2 des 13 étaient
+couverts. L'authentification est désormais une dépendance de routeur, et le
+test correspondant est **dérivé du schéma OpenAPI** plutôt que d'une liste
+codée en dur, pour couvrir par défaut toute route ajoutée ensuite.
+
+**Vérifié** : 142 tests, contrat OpenAPI couvrant les 35 endpoints spécifiés
 plus `/health` et la suppression RGPD, `alembic check` sans dérive, ruff, mypy
 strict.
 

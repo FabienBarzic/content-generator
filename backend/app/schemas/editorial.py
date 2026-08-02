@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TopicStatus(StrEnum):
@@ -24,16 +24,48 @@ class TopicStatus(StrEnum):
     TRAITE = "traite"
 
 
+# Transitions autorisees depuis chaque statut.
+#
+# Valider l'etat de depart ne suffisait pas : un sujet `planifie` — donc
+# rattache a un run en cours — pouvait etre repasse a `a_traiter` puis
+# supprime, contournant en deux appels la garde de suppression. Et un sujet
+# pouvait etre place directement en `traite` sans article, le rendant
+# definitivement ni modifiable ni supprimable.
+ALLOWED_TRANSITIONS: dict[TopicStatus, frozenset[TopicStatus]] = {
+    TopicStatus.A_TRAITER: frozenset({TopicStatus.PLANIFIE}),
+    # Retour a `a_traiter` autorise : un run echoue doit rendre son sujet a la
+    # reserve.
+    TopicStatus.PLANIFIE: frozenset({TopicStatus.A_TRAITER, TopicStatus.TRAITE}),
+    # Terminal — un sujet traite a produit un article, cf. la garde de
+    # modification.
+    TopicStatus.TRAITE: frozenset(),
+}
+
+
+# Borne haute du poids. Sans elle, le parseur JSON accepte le litteral
+# `Infinity` — qui satisfait `ge=0`, se stocke dans une colonne `Numeric` non
+# contrainte, et casse ensuite l'ordonnancement de la liste comme la selection
+# ponderee du calendrier editorial.
+MAX_TOPIC_WEIGHT = Decimal("1000")
+
+
 class TopicCreate(BaseModel):
+    # `extra="forbid"` : un champ inconnu est refuse plutot qu'ignore
+    # silencieusement. Ignorer laisse le client croire, sur un 200, qu'il a
+    # modifie une valeur en lecture seule.
+    model_config = ConfigDict(extra="forbid")
+
     angle_label: str = Field(min_length=1, max_length=500)
-    weight: Decimal = Field(default=Decimal("1.0"), ge=0)
+    weight: Decimal = Field(default=Decimal("1.0"), ge=0, le=MAX_TOPIC_WEIGHT)
 
 
 class TopicUpdate(BaseModel):
     """Champs modifiables. Tous optionnels : mise a jour partielle."""
 
+    model_config = ConfigDict(extra="forbid")
+
     angle_label: str | None = Field(default=None, min_length=1, max_length=500)
-    weight: Decimal | None = Field(default=None, ge=0)
+    weight: Decimal | None = Field(default=None, ge=0, le=MAX_TOPIC_WEIGHT)
     status: TopicStatus | None = None
 
 

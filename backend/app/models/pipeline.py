@@ -24,6 +24,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -67,7 +68,23 @@ class Run(UUIDPrimaryKey, Base):
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    __table_args__ = (Index("ix_runs_user_id_status", "user_id", "status"),)
+    __table_args__ = (
+        Index("ix_runs_user_id_status", "user_id", "status"),
+        # « Un seul run actif par utilisateur »
+        # (`10-orchestration-jobs.md#principes`) porte au niveau du schema.
+        #
+        # La verification applicative seule etait un check-then-act : plusieurs
+        # requetes concurrentes lisaient l'absence de run actif et en creaient
+        # chacune un. Un index rend l'invariant vrai quelle que soit la voie
+        # d'ecriture — endpoint de declenchement manuel, job d'orchestration,
+        # ou script de maintenance.
+        Index(
+            "uq_runs_one_active_per_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'running', 'waiting_review')"),
+        ),
+    )
 
 
 class MonitoringSignal(Base):

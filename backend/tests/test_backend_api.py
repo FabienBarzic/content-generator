@@ -33,6 +33,26 @@ def signup_and_login(client: TestClient, credentials: dict[str, str]) -> None:
     client.post("/auth/login", json=credentials)
 
 
+def complete_onboarding(client: TestClient) -> None:
+    """Thematique + credential valide.
+
+    Requis pour declencher un run : `13-auth-multi-tenant.md#inscription-onboarding`
+    conditionne l'usage du compte a un onboarding termine.
+    """
+    client.patch("/me/theme", json={"theme_label": "L'IA en entreprise"})
+    client.post("/credentials/llm", json=LLM_CREDENTIAL)
+
+
+def process_topic(client: TestClient, topic_id: str) -> None:
+    """Amene un sujet a `traite` en respectant les transitions autorisees.
+
+    `a_traiter` ne mene pas directement a `traite` : un sujet passe par
+    `planifie` quand un run le selectionne.
+    """
+    client.patch(f"/editorial-topics/{topic_id}", json={"status": "planifie"})
+    client.patch(f"/editorial-topics/{topic_id}", json={"status": "traite"})
+
+
 def current_user(db_session: Session, email: str) -> User:
     user = db_session.scalar(select(User).where(User.email == email))
     assert user is not None
@@ -132,7 +152,7 @@ class TestEditorialTopics:
         """Il a servi a produire un article : le modifier fausserait la trace."""
         signup_and_login(client, ALICE)
         topic = client.post("/editorial-topics", json={"angle_label": "A"}).json()
-        client.patch(f"/editorial-topics/{topic['id']}", json={"status": "traite"})
+        process_topic(client, topic["id"])
 
         response = client.patch(
             f"/editorial-topics/{topic['id']}", json={"angle_label": "B"}
@@ -147,9 +167,12 @@ class TestEditorialTopics:
     ) -> None:
         signup_and_login(client, ALICE)
         topic = client.post("/editorial-topics", json={"angle_label": "A"}).json()
-        client.patch(
-            f"/editorial-topics/{topic['id']}", json={"status": blocking_status}
-        )
+        if blocking_status == "traite":
+            process_topic(client, topic["id"])
+        else:
+            client.patch(
+                f"/editorial-topics/{topic['id']}", json={"status": blocking_status}
+            )
 
         response = client.delete(f"/editorial-topics/{topic['id']}")
 
@@ -181,6 +204,7 @@ class TestRuns:
 
     def test_trigger_creates_a_pending_run(self, client: TestClient) -> None:
         signup_and_login(client, ALICE)
+        complete_onboarding(client)
 
         response = client.post("/runs/trigger")
 
@@ -191,6 +215,7 @@ class TestRuns:
         self, client: TestClient
     ) -> None:
         signup_and_login(client, ALICE)
+        complete_onboarding(client)
         client.post("/runs/trigger")
 
         response = client.post("/runs/trigger")
@@ -207,6 +232,7 @@ class TestRuns:
         bloque, et non la garde « un seul run actif ».
         """
         signup_and_login(client, ALICE)
+        complete_onboarding(client)
         alice = current_user(db_session, ALICE["email"])
         for _ in range(3):
             factories.make_run(
@@ -226,6 +252,7 @@ class TestRuns:
         self, client: TestClient, db_session: Session
     ) -> None:
         signup_and_login(client, ALICE)
+        complete_onboarding(client)
         alice = current_user(db_session, ALICE["email"])
         old = datetime.now(UTC) - timedelta(days=30)
         for _ in range(5):

@@ -21,9 +21,9 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, hash_token
 from app.db import get_session
-from app.dependencies import ACCESS_TOKEN_COOKIE
+from app.dependencies import ACCESS_TOKEN_COOKIE, REFRESH_TOKEN_COOKIE
 from app.errors import ApiError
 from app.services import rate_limit
 
@@ -49,9 +49,26 @@ def _identify(request: Request) -> str:
             except ValueError:
                 pass
 
-    # Derriere le load balancer Scaleway, `request.client.host` sera l'adresse
-    # du proxy tant que `ProxyHeadersMiddleware` n'est pas configure au jalon de
-    # deploiement : la limitation par IP y sera donc trop agregee.
+    # Cas particulier du renouvellement de session : l'access token y est par
+    # definition expire, donc absent du comptage par utilisateur. Sans ce
+    # traitement, **tous** les utilisateurs connectes partageraient la cle IP
+    # pour rafraichir leur session — un attaquant saturant cette cle bloquerait
+    # le renouvellement de tout le monde.
+    #
+    # Le refresh token est opaque et propre a une session : son empreinte donne
+    # une cle stable par session, sans requete en base.
+    refresh_token = request.cookies.get(REFRESH_TOKEN_COOKIE)
+    if refresh_token:
+        return f"session:{hash_token(refresh_token)}"
+
+    # ATTENTION — prerequis de deploiement (jalon 15) : derriere le load
+    # balancer Scaleway, `request.client.host` vaut l'adresse du proxy pour
+    # toutes les requetes, donc **tout le trafic anonyme partage un seul
+    # compteur**. Il faut configurer `ProxyHeadersMiddleware` avec une liste
+    # explicite de proxys de confiance — sans cette liste, `X-Forwarded-For`
+    # etant controle par le client, un attaquant obtiendrait un nombre illimite
+    # de cles distinctes et une evasion totale. Le correctif est donc pire que
+    # le defaut s'il est applique a moitie.
     client = request.client.host if request.client else "unknown"
     return f"ip:{client}"
 

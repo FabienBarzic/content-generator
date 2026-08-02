@@ -9,10 +9,14 @@ respecte endpoint par endpoint, donc tot ou tard rompu.
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
 
 # Codes par defaut quand l'erreur ne vient pas d'un `ApiError` explicite.
 _DEFAULT_ERROR_CODES = {
@@ -65,8 +69,29 @@ async def _handle_http_exception(request: Request, exc: Exception) -> JSONRespon
     return _error_response(exc.status_code, error_code, message)
 
 
+async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    """Filet de securite : toute exception non prevue garde le format homogene.
+
+    Sans ce handler, une exception echappee (violation de cle etrangere, valeur
+    hors enum lue depuis la base, erreur de conversion) sort en 500 texte brut
+    et rompt le contrat de `11-backend-api.md#principes`, qui impose le format
+    a **toute** erreur HTTP.
+
+    Le detail de l'exception n'est jamais renvoye au client : il pourrait
+    contenir un fragment de requete SQL, un nom de secret ou un chemin interne.
+    """
+    logger.exception("Erreur non geree sur %s %s", request.method, request.url.path)
+    return _error_response(500, "internal_error", "Une erreur interne est survenue.")
+
+
 def register_error_handlers(app: FastAPI) -> None:
-    """Monte les handlers d'erreur sur l'application."""
+    """Monte les handlers d'erreur sur l'application.
+
+    L'ordre importe peu (FastAPI resout par type, du plus specifique au plus
+    general), mais `Exception` doit etre enregistre pour que le format homogene
+    couvre aussi l'imprevu.
+    """
     app.add_exception_handler(ApiError, _handle_api_error)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
+    app.add_exception_handler(Exception, _handle_unexpected_error)

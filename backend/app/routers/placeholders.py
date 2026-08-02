@@ -11,18 +11,25 @@ indique immediatement ou aller.
 
 **A retirer au fur et a mesure** : laisser un 501 apres l'implementation de son
 composant serait pire que ne rien declarer.
+
+Note de conception : l'authentification est declaree **au niveau du routeur**
+et non par un parametre `current_user` dans chaque signature. Une version
+precedente s'appuyait sur un parametre par ailleurs inutilise — qu'une simple
+passe de lint sur les arguments morts aurait supprime, retirant
+silencieusement l'authentification de treize routes sans qu'aucun test
+n'echoue.
 """
 
 from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.dependencies import CurrentUser
+from app.dependencies import get_current_user
 from app.errors import ApiError
 
-router = APIRouter(tags=["a venir"])
+router = APIRouter(tags=["a venir"], dependencies=[Depends(get_current_user)])
 
 
 def _not_implemented(component: str) -> ApiError:
@@ -34,67 +41,65 @@ def _not_implemented(component: str) -> ApiError:
 
 
 @router.get("/articles")
-def list_articles(current_user: CurrentUser) -> None:
+def list_articles() -> None:
     raise _not_implemented("generation-article")
 
 
 @router.get("/articles/{article_id}")
-def read_article(article_id: uuid.UUID, current_user: CurrentUser) -> None:
+def read_article(article_id: uuid.UUID) -> None:
     raise _not_implemented("generation-article")
 
 
 @router.patch("/articles/{article_id}")
-def update_article(article_id: uuid.UUID, current_user: CurrentUser) -> None:
+def update_article(article_id: uuid.UUID) -> None:
     raise _not_implemented("revue-humaine")
 
 
 @router.post("/articles/{article_id}/review")
-def review_article(article_id: uuid.UUID, current_user: CurrentUser) -> None:
+def review_article(article_id: uuid.UUID) -> None:
     raise _not_implemented("revue-humaine")
 
 
 @router.get("/articles/{article_id}/social-posts")
-def list_social_posts(article_id: uuid.UUID, current_user: CurrentUser) -> None:
+def list_social_posts(article_id: uuid.UUID) -> None:
     raise _not_implemented("declinaison-sociale")
 
 
 @router.get("/social-posts/{social_post_id}")
-def read_social_post(social_post_id: uuid.UUID, current_user: CurrentUser) -> None:
+def read_social_post(social_post_id: uuid.UUID) -> None:
     raise _not_implemented("declinaison-sociale")
 
 
 @router.patch("/social-posts/{social_post_id}")
-def update_social_post(social_post_id: uuid.UUID, current_user: CurrentUser) -> None:
+def update_social_post(social_post_id: uuid.UUID) -> None:
     raise _not_implemented("revue-humaine")
 
 
 @router.post("/social-posts/{social_post_id}/review")
-def review_social_post(social_post_id: uuid.UUID, current_user: CurrentUser) -> None:
+def review_social_post(social_post_id: uuid.UUID) -> None:
     raise _not_implemented("revue-humaine")
 
 
 @router.get("/social-posts/{social_post_id}/publication")
-def read_publication(social_post_id: uuid.UUID, current_user: CurrentUser) -> None:
+def read_publication(social_post_id: uuid.UUID) -> None:
     raise _not_implemented("publication-api")
 
 
 @router.post("/social-posts/{social_post_id}/publish")
-def publish_social_post(social_post_id: uuid.UUID, current_user: CurrentUser) -> None:
+def publish_social_post(social_post_id: uuid.UUID) -> None:
     raise _not_implemented("publication-api")
 
 
 @router.get("/social-posts/{social_post_id}/metrics")
-def read_social_post_metrics(
-    social_post_id: uuid.UUID, current_user: CurrentUser
-) -> None:
+def read_social_post_metrics(social_post_id: uuid.UUID) -> None:
     raise _not_implemented("mesure-performance")
 
 
 @router.get("/metrics/summary")
-def read_metrics_summary(current_user: CurrentUser) -> None:
+def read_metrics_summary() -> None:
     raise _not_implemented("mesure-performance")
 
 
 @router.get("/llm-usage/summary")
-def read_llm_usage_summary(current_user: CurrentUser) -> None:
+def read_llm_usage_summary() -> None:
     raise _not_implemented("mesure-performance")

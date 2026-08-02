@@ -15,6 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -23,6 +24,7 @@ from app.dependencies import CurrentUser
 from app.errors import ApiError
 from app.models import Run, RunStatus
 from app.schemas.runs import RunListResponse, RunResponse
+from app.services import auth
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -106,17 +108,17 @@ def trigger_run(session: SessionDep, current_user: CurrentUser) -> RunResponse:
     """
     settings = get_settings()
 
-    active = session.scalar(
-        select(Run.id).where(
-            Run.user_id == current_user.id,
-            Run.status.in_(ACTIVE_RUN_STATUSES),
-        )
-    )
-    if active is not None:
+    if not auth.is_onboarding_complete(session, current_user):
+        # Sans thematique ni credential valide, le run echouerait a la premiere
+        # etape apres avoir consomme un creneau de quota
+        # (`13-auth-multi-tenant.md#inscription-onboarding`).
         raise ApiError(
             status_code=409,
-            error_code="run_already_active",
-            message="Un run est deja en cours pour ce compte.",
+            error_code="onboarding_incomplete",
+            message=(
+                "Definissez votre thematique et configurez un fournisseur LLM "
+                "avant de lancer un run."
+            ),
         )
 
     since = datetime.now(UTC) - timedelta(days=settings.manual_run_quota_window_days)
@@ -144,7 +146,19 @@ def trigger_run(session: SessionDep, current_user: CurrentUser) -> RunResponse:
         started_at=datetime.now(UTC),
     )
     session.add(run)
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        # « Un seul run actif par utilisateur », garanti par l'index unique
+        # partiel `uq_runs_one_active_per_user` plutot que par une lecture
+        # prealable : deux requetes concurrentes liraient toutes deux l'absence
+        # de run actif et en creeraient chacune un.
+        session.rollback()
+        raise ApiError(
+            status_code=409,
+            error_code="run_already_active",
+            message="Un run est deja en cours pour ce compte.",
+        ) from exc
 
     # L'invocation reelle du job Scaleway releve de
     # `10-orchestration-jobs.md#declenchement-manuel` et arrivera avec le
