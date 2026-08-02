@@ -36,6 +36,9 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_dev
       APP_ENV: ci
+      # Valeur de test, sans aucune portee au-dela de ce job ephemere : la CI
+      # ne signe que des jetons consommes par ses propres tests.
+      JWT_SECRET: ci-only-not-a-real-secret-at-least-32-bytes-long
 
     defaults:
       run:

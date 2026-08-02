@@ -20,9 +20,13 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import db as app_db
 from app.config import get_settings
-from app.db import get_session
+from app.db import Base
 from app.main import create_app
+from app.services.email import RecordingEmailSender, get_email_sender
+from app.services.providers import StubOAuthClient, get_oauth_client
+from app.services.secrets import LocalSecretStore, get_secret_store
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,33 +74,103 @@ def test_engine(test_database_url: URL) -> Iterator[Engine]:
     engine.dispose()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def bind_application_to_test_database(test_engine: Engine) -> None:
+    """Pointe la fabrique de sessions de l'application vers la base de test.
+
+    **Point de conception essentiel** : l'application utilise ainsi son vrai
+    `get_session`, avec son vrai commit et son vrai rollback. Une version
+    precedente de ce harnais injectait a la place la session transactionnelle
+    du test — les assertions lisaient alors des donnees jamais committees, et
+    la suite est restee verte alors qu'aucune ecriture ne survivait a une
+    requete en production (defaut C1 de l'audit de securite du jalon 2).
+
+    La regle qui en decoule : ne jamais substituer la couche transactionnelle
+    dans un test d'API. Substituer les dependances **externes** (email,
+    secrets, OAuth), oui ; la transaction, non — c'est le comportement meme
+    qu'on cherche a verifier.
+    """
+    app_db.SessionLocal.configure(bind=test_engine)
+
+
+@pytest.fixture(autouse=True)
+def clean_database(test_engine: Engine) -> None:
+    """Vide toutes les tables avant chaque test.
+
+    L'application committant reellement, l'isolation ne peut plus reposer sur
+    un rollback : elle repose sur un nettoyage. Effectue **avant** le test et
+    non apres, pour ne pas entrer en conflit avec une transaction encore
+    ouverte en fin de test.
+    """
+    table_names = ", ".join(f'"{table.name}"' for table in Base.metadata.sorted_tables)
+    with test_engine.begin() as connection:
+        connection.execute(text(f"TRUNCATE {table_names} RESTART IDENTITY CASCADE"))
+
+
 @pytest.fixture
 def db_session(test_engine: Engine) -> Iterator[Session]:
-    """Session isolee : chaque test s'execute dans une transaction annulee.
+    """Session de test, distincte de celles ouvertes par l'application.
 
-    Les tests ne se polluent donc pas entre eux, sans avoir a rejouer les
-    migrations a chaque fois.
+    Elle voit ce que l'application a committe (PostgreSQL est en READ
+    COMMITTED), ce qui permet d'asserter sur l'etat reellement persiste.
     """
-    connection = test_engine.connect()
-    transaction = connection.begin()
-    session = sessionmaker(bind=connection, expire_on_commit=False)()
-
-    yield session
-
-    session.close()
-    transaction.rollback()
-    connection.close()
+    session = sessionmaker(bind=test_engine, expire_on_commit=False)()
+    try:
+        yield session
+    finally:
+        session.rollback()
+        session.close()
 
 
 @pytest.fixture
-def client(db_session: Session) -> Iterator[TestClient]:
-    """Client HTTP dont l'API partage la session transactionnelle du test."""
+def email_sender() -> RecordingEmailSender:
+    """Expediteur d'emails de test : enregistre au lieu d'envoyer.
+
+    Aucun test ne doit declencher d'envoi reel
+    (`17-pratiques-ingenierie.md#strategie-de-tests`).
+    """
+    return RecordingEmailSender()
+
+
+@pytest.fixture
+def sent_emails(email_sender: RecordingEmailSender) -> list[tuple[str, str, str]]:
+    """Raccourci vers les emails captures : `(destinataire, sujet, corps)`."""
+    return email_sender.sent
+
+
+@pytest.fixture
+def secret_store() -> LocalSecretStore:
+    """Magasin de secrets neuf par test.
+
+    Les implementations par defaut sont des singletons de module : sans cette
+    substitution, un secret ecrit par un test resterait visible des suivants.
+    """
+    return LocalSecretStore()
+
+
+@pytest.fixture
+def oauth_client() -> StubOAuthClient:
+    """Client OAuth neuf par test, qui enregistre les revocations emises."""
+    return StubOAuthClient()
+
+
+@pytest.fixture
+def client(
+    email_sender: RecordingEmailSender,
+    secret_store: LocalSecretStore,
+    oauth_client: StubOAuthClient,
+) -> Iterator[TestClient]:
+    """Client HTTP exercant la vraie couche transactionnelle de l'application.
+
+    Seules les dependances **externes** (email, secrets, OAuth) sont
+    substituees : aucun test ne joint un service reel, mais chaque test
+    verifie le vrai comportement de commit et de rollback.
+    """
     app = create_app()
 
-    def override_get_session() -> Iterator[Session]:
-        yield db_session
-
-    app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_email_sender] = lambda: email_sender
+    app.dependency_overrides[get_secret_store] = lambda: secret_store
+    app.dependency_overrides[get_oauth_client] = lambda: oauth_client
 
     with TestClient(app) as test_client:
         yield test_client

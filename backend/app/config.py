@@ -17,6 +17,25 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # app/config.py -> app -> backend -> racine du depot
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# Longueur minimale de la cle de signature JWT (RFC 7518 §3.2 pour HS256).
+MIN_JWT_SECRET_BYTES = 32
+
+# Environnements ou les doublures de developpement sont tolerees. Partout
+# ailleurs, selectionner une doublure doit faire echouer explicitement plutot
+# que degrader silencieusement la securite.
+ENVIRONMENTS_ALLOWING_TEST_DOUBLES = frozenset({"local", "ci", "test"})
+
+# Valeurs de `.env.example` : elles satisfont le controle de longueur mais sont
+# publiquement connues, donc equivalentes a une absence de secret. Un
+# deploiement qui copie `.env.example` sans le remplacer permettrait de forger
+# un JWT pour n'importe quel `user_id`.
+FORBIDDEN_JWT_SECRETS = frozenset(
+    {
+        "remplacer-par-une-valeur-aleatoire-de-32-octets-minimum",
+        "change-me-in-local-dev-only",
+    }
+)
+
 
 class Settings(BaseSettings):
     """Parametres d'execution du backend."""
@@ -31,6 +50,71 @@ class Settings(BaseSettings):
 
     app_env: str = "local"
     database_url: str
+
+    # --- Authentification (`13-auth-multi-tenant.md#connexion`) ---
+    jwt_secret: str
+    jwt_algorithm: str = "HS256"
+    # Access token court, refresh token long : un vol d'access token expire
+    # vite, et le refresh est revocable via `auth_sessions`.
+    access_token_ttl_minutes: int = 15
+    refresh_token_ttl_days: int = 30
+
+    # --- Reinitialisation de mot de passe (#reinitialisation-de-mot-de-passe) ---
+    password_reset_ttl_minutes: int = 60
+    # `state` OAuth : duree volontairement courte, le flow est immediat.
+    oauth_state_ttl_minutes: int = 10
+
+    # --- Protection brute force (#securite-complementaire) ---
+    login_max_attempts: int = 5
+    login_lockout_minutes: int = 15
+    # Rate limiting general sur l'ensemble de l'API
+    # (`11-backend-api.md#principes`).
+    rate_limit_window_seconds: int = 60
+    rate_limit_max_requests: int = 120
+
+    @property
+    def cookies_require_https(self) -> bool:
+        """Positionne l'attribut `Secure` des cookies de session.
+
+        `13-auth-multi-tenant.md#connexion` impose `Secure` ; en developpement
+        local le navigateur rejetterait alors le cookie sur `http://localhost`.
+        Seul l'environnement local deroge — jamais la production.
+        """
+        return self.app_env != "local"
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def _reject_weak_jwt_secret(cls, value: str) -> str:
+        """Impose une cle de signature d'au moins 32 octets.
+
+        HS256 derive une cle HMAC-SHA256 : en dessous de 32 octets, la cle est
+        plus courte que la sortie du hash et affaiblit la signature (RFC 7518
+        §3.2). Echouer au demarrage plutot que d'emettre un avertissement — un
+        warning dans les logs ne serait jamais lu, et le systeme tournerait en
+        production avec des jetons faiblement signes.
+        """
+        if len(value.encode()) < MIN_JWT_SECRET_BYTES:
+            raise ValueError(
+                f"JWT_SECRET doit faire au moins {MIN_JWT_SECRET_BYTES} octets "
+                f"(actuellement {len(value.encode())})."
+            )
+        if value in FORBIDDEN_JWT_SECRETS:
+            raise ValueError(
+                "JWT_SECRET est encore la valeur d'exemple, publiquement "
+                "connue. Generer une vraie valeur : "
+                'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+            )
+        return value
+
+    @property
+    def allows_test_doubles(self) -> bool:
+        """Autorise les implementations de developpement.
+
+        Faux en production : y selectionner une doublure signifierait secrets en
+        memoire de process, emails non envoyes, revocation OAuth inoperante et
+        validation de cle API contournee — quatre degradations silencieuses.
+        """
+        return self.app_env in ENVIRONMENTS_ALLOWING_TEST_DOUBLES
 
     @field_validator("database_url")
     @classmethod
