@@ -12,11 +12,42 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import PromptVersion
+from app.models import Component, PromptVersion
 
 
 class PromptVersionNotFoundError(LookupError):
     """Aucune version portant ce libelle n'existe pour ce composant."""
+
+
+class NoActivePromptVersionError(LookupError):
+    """Aucune version active pour ce composant.
+
+    Ne devrait jamais se produire en fonctionnement normal — la migration de
+    seed (`0006_seed_versions_de_prompt.py`) active `v1` au premier
+    deploiement — mais un composant qui assemble un prompt doit echouer
+    explicitement plutot que d'envoyer un `system` vide au fournisseur.
+    """
+
+
+def get_active_prompt_version(session: Session, component: Component) -> PromptVersion:
+    """Version active du prompt pour ce composant.
+
+    Consomme par `article_generation.py` et `social_repurposing.py` — jamais
+    d'assemblage de prompt sans passer par cette resolution, pour que la
+    version effectivement utilisee soit toujours celle enregistree comme
+    active (`03-generation-article.md#un-seul-prompt-actif-a-la-fois`).
+    """
+    version = session.scalar(
+        select(PromptVersion).where(
+            PromptVersion.component == component.value,
+            PromptVersion.is_active.is_(True),
+        )
+    )
+    if version is None:
+        raise NoActivePromptVersionError(
+            f"Aucune version active pour le composant '{component.value}'."
+        )
+    return version
 
 
 def activate_prompt_version(
