@@ -19,6 +19,130 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-02 — Jalon 5 : interface LLM, tarification et versionnement des prompts
+
+**Déclencheur** : implémentation de
+`03-generation-article.md#interface-d-abstraction-llm` et
+`#cycle-de-vie-des-versions-de-prompt`.
+
+**Un seul adaptateur branché, comme signalé avant l'implémentation.** Seul
+`AnthropicLLMClient` implémente le contrat `LLMClient` ; les trois autres
+valeurs de l'enum `llm_provider` (OpenAI, DeepSeek, Mistral) restent non
+branchées derrière l'interface. Conforme à
+`03-generation-article.md#gestion-multi-fournisseur` (Anthropic par défaut
+v1), écart déjà annoncé à l'utilisateur avant le démarrage du jalon — pas de
+correction de spec nécessaire.
+
+**Grille tarifaire revérifiée, pas reprise de mémoire.** Même précaution que
+pour le fournisseur de recherche du jalon 4 : les tarifs Anthropic ont été
+consultés à jour au moment de l'implémentation plutôt que supposés stables.
+Un choix explicite a été fait pour `claude-sonnet-5` : la grille retient le
+tarif standard (3,00 $ / 15,00 $ par million de tokens) plutôt que le tarif
+d'introduction réduit (2,00 $ / 10,00 $), qui expire le 31 août 2026. Une
+estimation de coût qui sous-évalue silencieusement le jour où l'introduction
+expire serait plus trompeuse qu'une estimation prudente et stable dans le
+temps — cohérent avec la note de conception de `09-stockage.md` (table
+`llm_calls`) qui qualifie déjà ce champ d'estimation, pas de facturation
+réelle.
+
+**Le piège du jalon 4 (import `httpx` au lieu de `httpx2`, invisible à la
+suite de tests) ne pouvait pas se reproduire à l'identique** — le SDK
+`anthropic` gère son propre transport HTTP, indépendamment du choix
+`httpx`/`httpx2` du projet. La leçon de méthode reste appliquée :
+`tests/test_llm_anthropic_adapter.py` importe et instancie l'adaptateur réel
+sans appel réseau, pour qu'au moins un test touche le module que la suite
+ignorerait sinon entièrement (tous les autres tests passent par les
+doublures de `app/services/llm_doubles.py`,
+`17-pratiques-ingenierie.md#interface-llm-mockable`).
+
+**Un enregistrement `llm_calls` en échec doit survivre au rollback de
+`get_session`.** Troisième occurrence de ce piège déjà rencontré pour le
+verrouillage de connexion (`app/services/auth.py`) et l'audit de callback
+OAuth (`app/services/credentials.py`) : `app/services/llm_calls.py` commite
+explicitement le chemin d'erreur avant de relever `LLMError`, et
+`tests/test_llm_calls.py::test_error_record_survives_a_rollback` reproduit le
+rollback pour le vérifier — pas seulement que l'enregistrement existe avant
+toute exception ultérieure.
+
+**Migration de seed lit les fichiers `prompts/` au lieu de dupliquer leur
+contenu.** `03-generation-article.md#source-de-verite-fichiers-versionnes-dans-le`
+impose que la table soit une copie synchronisée du fichier versionné, pas une
+source parallèle : la migration `0006` lit
+`prompts/{component}/v1.md` depuis le disque au moment de l'exécution plutôt
+que d'embarquer une chaîne de caractères dupliquée, pour qu'aucune divergence
+silencieuse entre le fichier et la ligne en base ne soit possible
+(`17-pratiques-ingenierie.md#dry`).
+
+**Table `prompt_versions` volontairement exclue de `SEEDED_TABLES`
+(`tests/conftest.py`), contrairement à `sources`.** Les tests existants du
+jalon 1 (`tests/test_schema.py::TestSinglePromptActivePerComponent`)
+exercent l'index unique partiel `uq_prompt_versions_active_per_component` en
+créant leurs propres versions actives sur les valeurs réelles de `component`
+— les préserver entre tests aurait fait échouer ces trois tests dès leur
+première ligne (conflit immédiat avec la ligne `v1` déjà active semée par la
+migration). `prompt_versions` reste donc nettoyée à chaque test comme le
+reste des données de tenant ; seule la vérification que la migration
+elle-même s'applique sans erreur couvre le contenu semé, au même titre que
+pour `sources` avant l'ajout de `SEEDED_TABLES`.
+
+**Audit de sécurité (`security-auditor`, obligatoire — assemblage de prompt et
+résolution de credential) : 0 critique, 5 importants, 7 mineurs. Les 5
+importants corrigés dans la même branche avant de considérer le jalon
+terminé** :
+
+1. **Délimiteur `<monitoring_signals>` non scellé.** Un titre ou un résumé de
+   signal contenant littéralement la séquence `</monitoring_signals>`
+   traversait intact et sortait du bloc délimité — la mitigation « strictement
+   délimité » de `16-securite-transverse.md` reposait sur une convention
+   textuelle qu'une source externe contrôlait. Corrigé en profondeur, pas
+   seulement dans le prompt : `sanitize_external_text` et une nouvelle
+   `sanitize_external_url` (`app/services/monitoring.py`, jalon 4) neutralisent
+   désormais tout chevron plutôt qu'un nom de balise précis — générique, donc
+   valable quel que soit le nom que choisira un futur prompt.
+2. **Le prompt accordait l'autorité d'instruction au message utilisateur
+   portant l'angle**, alors que cet angle peut lui-même être une proposition
+   générée par LLM à partir des mêmes signaux non fiables
+   (`02-calendrier-editorial.md`) — un canal d'injection au second ordre ouvert
+   par la rédaction du prompt elle-même. Reformulé : seul le message système
+   fait autorité, l'angle est explicitement une donnée à développer.
+3. **`call_llm` recevait `user_id` en paramètre libre, découplé du client** qui
+   porte pourtant la clé API d'un utilisateur précis — un client réutilisé ou
+   mis en cache aurait pu journaliser un appel sous la mauvaise identité
+   (facturation et historique croisés entre tenants). Le contrat `LLMClient`
+   porte désormais `user_id` à la construction ; `call_llm` ne le reçoit plus
+   du tout, il le lit du client.
+4. **Le commit explicite du chemin d'échec s'exécutait sur la session de
+   l'appelant.** Correct pour le verrouillage de connexion et l'audit de
+   callback OAuth, qui s'exécutent en tout début de requête sans rien d'autre
+   en attente — faux pour `call_llm`, invoqué au milieu d'une transaction
+   d'orchestration plus large : ce commit aurait rendu durable tout l'état
+   partiel du run avant même que l'étape suivante ait pu échouer.
+5. **Le chemin succès ne committait pas du tout** (`session.flush()` seul) :
+   l'enregistrement de l'appel réellement facturé pouvait disparaître si une
+   étape ultérieure de la même transaction échouait — l'asymétrie inverse du
+   risque, puisque les échecs (gratuits) survivaient et les succès (facturés)
+   non.
+
+Les points 4 et 5 partagent la même correction : `llm_calls.py` écrit
+désormais sur sa **propre session**, liée au même moteur, committée
+immédiatement et indépendamment du sort de la transaction appelante — dans les
+deux sens. Conséquence documentée dans le module : tout identifiant référencé
+(`run_id`, `target_id`, `prompt_version_id`) doit déjà être committé au moment
+de l'appel, sans quoi l'écriture échoue sur une violation de clé étrangère. Pas
+une contrainte nouvelle en pratique — on ne peut de toute façon pas référencer
+un `Article`/`SocialPost` qui n'existe pas encore avec un contenu, celui que
+l'appel LLM s'apprête justement à produire.
+
+Trois correctifs mineurs supplémentaires : journalisation étendue à toute
+exception (pas seulement `LLMError`, pour ne pas perdre trace d'un bug
+d'adaptateur après un appel facturé) ; une exception `LLMValidationError`
+distincte pour les échecs de validation locale (garde-fou `temperature`,
+message utilisateur absent) qui ne représentent aucun appel effectif et ne
+doivent donc jamais être journalisés ; et les messages `user` consécutifs
+désormais regroupés en un seul avant l'envoi, l'API exigeant une alternance
+stricte des rôles — un défaut qu'aucun test hors-ligne ne pouvait révéler
+autrement.
+
 ### 2026-08-02 — Jalon 4 : veille, et une option de spec devenue caduque
 
 **Déclencheur** : implémentation de `01-veille.md`, qui laissait explicitement

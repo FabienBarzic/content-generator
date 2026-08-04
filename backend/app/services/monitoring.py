@@ -59,20 +59,35 @@ _INSTRUCTION_MARKERS = re.compile(
     r"|<\|[^|]*\|>",
 )
 
+# Un signal externe qui contient un chevron peut se faire passer pour la
+# balise de delimitation du prompt (ex. `</monitoring_signals>`), quel que
+# soit le nom exact de cette balise ou le composant qui l'emploie. Un audit
+# de securite du jalon 5 a signale qu'aucune neutralisation ne couvrait ce
+# cas : la sequence fermante traversait intacte et sortait du bloc delimite.
+# Remplacer generiquement les chevrons plutot que de blacklister un nom de
+# balise precis, qui suivrait le choix de chaque prompt.
+_ANGLE_BRACKETS = str.maketrans({"<": "‹", ">": "›"})
+
 
 def sanitize_external_text(value: str | None, *, max_length: int) -> str | None:
     """Neutralise un texte issu d'une source externe.
 
     Ne cherche pas a « detecter une attaque » — approche vouee a l'echec — mais
     a retirer ce qui n'a aucune raison d'etre dans un titre ou un resume :
-    caracteres de controle, marqueurs d'instruction, longueur excessive.
+    caracteres de controle, chevrons, marqueurs d'instruction, longueur
+    excessive.
     """
     if value is None:
         return None
 
     cleaned = unicodedata.normalize("NFKC", value)
     cleaned = _CONTROL_CHARACTERS.sub(" ", cleaned)
+    # Marqueurs connus d'abord (motif specifique, remplacement explicite),
+    # chevrons residuels ensuite (filet generique) : l'ordre inverse rendrait
+    # `_INSTRUCTION_MARKERS` inoperant, ses motifs `<|...|>` ne pouvant plus
+    # matcher une fois les chevrons deja neutralises.
     cleaned = _INSTRUCTION_MARKERS.sub("[…]", cleaned)
+    cleaned = cleaned.translate(_ANGLE_BRACKETS)
     cleaned = " ".join(cleaned.split())
 
     if not cleaned:
@@ -80,6 +95,21 @@ def sanitize_external_text(value: str | None, *, max_length: int) -> str | None:
     # Troncature : contrainte copyright (« resume court, jamais de citation
     # longue »), et borne la taille du contexte envoye au modele.
     return cleaned[:max_length].rstrip()
+
+
+def sanitize_external_url(value: str) -> str:
+    """Neutralise une URL issue d'une source externe.
+
+    Distinct de `sanitize_external_text` : une URL n'a pas de longueur a
+    tronquer au sens du copyright, et les marqueurs d'instruction n'ont
+    aucune raison de s'y appliquer. Seuls les caracteres de controle et les
+    chevrons (meme vecteur d'evasion du delimiteur de prompt que pour
+    `title`/`summary`) y sont neutralises.
+    """
+    cleaned = unicodedata.normalize("NFKC", value)
+    cleaned = _CONTROL_CHARACTERS.sub("", cleaned)
+    cleaned = cleaned.translate(_ANGLE_BRACKETS)
+    return cleaned.strip()
 
 
 def build_queries(session: Session, user: User) -> list[tuple[str, SearchIntent]]:
@@ -199,7 +229,7 @@ def _ingest(
     """Transforme un resultat en signal, ou `None` s'il doit etre ecarte."""
     settings = get_settings()
 
-    url = result.url.strip()
+    url = sanitize_external_url(result.url)
     if not url or url in seen_urls:
         return None
 
