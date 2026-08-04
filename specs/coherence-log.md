@@ -19,6 +19,72 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-02 — Jalon 5 : interface LLM, tarification et versionnement des prompts
+
+**Déclencheur** : implémentation de
+`03-generation-article.md#interface-d-abstraction-llm` et
+`#cycle-de-vie-des-versions-de-prompt`.
+
+**Un seul adaptateur branché, comme signalé avant l'implémentation.** Seul
+`AnthropicLLMClient` implémente le contrat `LLMClient` ; les trois autres
+valeurs de l'enum `llm_provider` (OpenAI, DeepSeek, Mistral) restent non
+branchées derrière l'interface. Conforme à
+`03-generation-article.md#gestion-multi-fournisseur` (Anthropic par défaut
+v1), écart déjà annoncé à l'utilisateur avant le démarrage du jalon — pas de
+correction de spec nécessaire.
+
+**Grille tarifaire revérifiée, pas reprise de mémoire.** Même précaution que
+pour le fournisseur de recherche du jalon 4 : les tarifs Anthropic ont été
+consultés à jour au moment de l'implémentation plutôt que supposés stables.
+Un choix explicite a été fait pour `claude-sonnet-5` : la grille retient le
+tarif standard (3,00 $ / 15,00 $ par million de tokens) plutôt que le tarif
+d'introduction réduit (2,00 $ / 10,00 $), qui expire le 31 août 2026. Une
+estimation de coût qui sous-évalue silencieusement le jour où l'introduction
+expire serait plus trompeuse qu'une estimation prudente et stable dans le
+temps — cohérent avec la note de conception de `09-stockage.md` (table
+`llm_calls`) qui qualifie déjà ce champ d'estimation, pas de facturation
+réelle.
+
+**Le piège du jalon 4 (import `httpx` au lieu de `httpx2`, invisible à la
+suite de tests) ne pouvait pas se reproduire à l'identique** — le SDK
+`anthropic` gère son propre transport HTTP, indépendamment du choix
+`httpx`/`httpx2` du projet. La leçon de méthode reste appliquée :
+`tests/test_llm_anthropic_adapter.py` importe et instancie l'adaptateur réel
+sans appel réseau, pour qu'au moins un test touche le module que la suite
+ignorerait sinon entièrement (tous les autres tests passent par les
+doublures de `app/services/llm_doubles.py`,
+`17-pratiques-ingenierie.md#interface-llm-mockable`).
+
+**Un enregistrement `llm_calls` en échec doit survivre au rollback de
+`get_session`.** Troisième occurrence de ce piège déjà rencontré pour le
+verrouillage de connexion (`app/services/auth.py`) et l'audit de callback
+OAuth (`app/services/credentials.py`) : `app/services/llm_calls.py` commite
+explicitement le chemin d'erreur avant de relever `LLMError`, et
+`tests/test_llm_calls.py::test_error_record_survives_a_rollback` reproduit le
+rollback pour le vérifier — pas seulement que l'enregistrement existe avant
+toute exception ultérieure.
+
+**Migration de seed lit les fichiers `prompts/` au lieu de dupliquer leur
+contenu.** `03-generation-article.md#source-de-verite-fichiers-versionnes-dans-le`
+impose que la table soit une copie synchronisée du fichier versionné, pas une
+source parallèle : la migration `0006` lit
+`prompts/{component}/v1.md` depuis le disque au moment de l'exécution plutôt
+que d'embarquer une chaîne de caractères dupliquée, pour qu'aucune divergence
+silencieuse entre le fichier et la ligne en base ne soit possible
+(`17-pratiques-ingenierie.md#dry`).
+
+**Table `prompt_versions` volontairement exclue de `SEEDED_TABLES`
+(`tests/conftest.py`), contrairement à `sources`.** Les tests existants du
+jalon 1 (`tests/test_schema.py::TestSinglePromptActivePerComponent`)
+exercent l'index unique partiel `uq_prompt_versions_active_per_component` en
+créant leurs propres versions actives sur les valeurs réelles de `component`
+— les préserver entre tests aurait fait échouer ces trois tests dès leur
+première ligne (conflit immédiat avec la ligne `v1` déjà active semée par la
+migration). `prompt_versions` reste donc nettoyée à chaque test comme le
+reste des données de tenant ; seule la vérification que la migration
+elle-même s'applique sans erreur couvre le contenu semé, au même titre que
+pour `sources` avant l'ajout de `SEEDED_TABLES`.
+
 ### 2026-08-02 — Jalon 4 : veille, et une option de spec devenue caduque
 
 **Déclencheur** : implémentation de `01-veille.md`, qui laissait explicitement

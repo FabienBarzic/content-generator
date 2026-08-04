@@ -68,6 +68,7 @@ vérifiées par la suite de tests elle-même, pas seulement au déploiement.
 backend/
   app/          modèles, logique métier, API et jobs — un seul package
   alembic/      migrations de schéma
+  prompts/      versions de prompt (source de vérité), une par composant
   tests/        harnais + tests
 specs/          source de vérité fonctionnelle et technique
 ```
@@ -75,3 +76,17 @@ specs/          source de vérité fonctionnelle et technique
 Le backend et les jobs d'orchestration partagent le même package `app` : ils
 manipulent les mêmes modèles et la même interface LLM
 (`specs/components/17-pratiques-ingenierie.md#dry`).
+
+### Versions de prompt
+
+Chaque fichier de `backend/prompts/{component}/vN.md` est la source de vérité
+d'une version de prompt ; `prompt_versions` en est une copie synchronisée en
+base, insérée `is_active = false` par une migration Alembic au déploiement
+(`specs/components/03-generation-article.md#cycle-de-vie-des-versions-de-prompt`).
+L'activer (ou revenir à une version antérieure) se fait par une commande
+interne, jamais par un endpoint HTTP :
+
+```bash
+cd backend
+uv run python -m app.cli.activate_prompt_version article_generation v2
+```
