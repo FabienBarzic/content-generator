@@ -67,8 +67,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    components = ", ".join(f"'{component}'" for component in COMPONENTS)
-    op.execute(
-        "DELETE FROM prompt_versions "
-        f"WHERE component IN ({components}) AND version_label = '{VERSION_LABEL}'"
-    )
+    # Parametre plutot qu'interpole, meme si `COMPONENTS`/`VERSION_LABEL` sont
+    # des constantes de module non exploitables ici — hygiene signalee par
+    # l'audit de securite du jalon 5, coherente avec `upgrade()` ci-dessus.
+    connection = op.get_bind()
+    for component in COMPONENTS:
+        connection.execute(
+            sa.text(
+                "DELETE FROM prompt_versions "
+                "WHERE component = :component AND version_label = :version_label"
+            ),
+            {"component": component, "version_label": VERSION_LABEL},
+        )

@@ -2,23 +2,34 @@
 
 `09-stockage.md`, table `llm_calls` : un enregistrement par appel effectif,
 y compris en echec.
+
+La journalisation ecrit sur sa propre session, independante de celle de
+l'appelant (voir la note de module de `app/services/llm_calls.py`) : tout
+identifiant reference par un `llm_calls` (`user_id` via le client, `run_id`,
+`prompt_version_id`, `target_id`) doit donc deja etre **committe** au moment
+de l'appel, sans quoi l'ecriture echoue sur une violation de cle etrangere.
+Les tests suivants committent explicitement leurs prealables pour refleter
+cette contrainte reelle plutot que la masquer.
 """
 
 from __future__ import annotations
 
+import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Component, LLMCall, LLMProvider
+from app.models import Component, LLMCall, LLMProvider, User
 from app.services import llm_calls
 from app.services.llm import (
     GenerationParams,
     LLMCompletion,
     LLMError,
     LLMMessage,
+    LLMValidationError,
     MessageRole,
 )
 from app.services.llm_doubles import FailingLLMClient, RecordingLLMClient
@@ -31,9 +42,39 @@ _MESSAGES = [
 _PARAMS = GenerationParams(max_tokens=1000)
 
 
+@dataclass
+class _ValidationFailingClient:
+    """Double local : echoue en validation, avant tout appel reseau."""
+
+    provider = LLMProvider.ANTHROPIC
+
+    user_id: uuid.UUID
+
+    def complete(
+        self, messages: object, *, model_name: str, params: GenerationParams
+    ) -> LLMCompletion:
+        raise LLMValidationError("Parametre invalide.")
+
+
+@dataclass
+class _CrashingClient:
+    """Double local : leve une exception hors hierarchie `LLMError`."""
+
+    provider = LLMProvider.ANTHROPIC
+
+    user_id: uuid.UUID
+
+    def complete(
+        self, messages: object, *, model_name: str, params: GenerationParams
+    ) -> LLMCompletion:
+        raise AttributeError("Bug d'implementation de l'adaptateur.")
+
+
 def test_success_journals_tokens_provider_and_cost(db_session: Session) -> None:
     user = factories.make_user(db_session)
+    db_session.commit()
     client = RecordingLLMClient(
+        user_id=user.id,
         completions=[
             LLMCompletion(
                 content="Un article.",
@@ -42,13 +83,11 @@ def test_success_journals_tokens_provider_and_cost(db_session: Session) -> None:
                 model_name="claude-opus-5",
                 provider=LLMProvider.ANTHROPIC,
             )
-        ]
+        ],
     )
 
     completion = llm_calls.call_llm(
-        db_session,
         client,
-        user_id=user.id,
         component=Component.ARTICLE_GENERATION,
         messages=_MESSAGES,
         model_name="claude-opus-5",
@@ -72,13 +111,12 @@ def test_success_journals_tokens_provider_and_cost(db_session: Session) -> None:
 
 def test_error_journals_status_error_and_reraises(db_session: Session) -> None:
     user = factories.make_user(db_session)
-    client = FailingLLMClient(message="Cle API revoquee.")
+    db_session.commit()
+    client = FailingLLMClient(user_id=user.id, message="Cle API revoquee.")
 
     with pytest.raises(LLMError, match="Cle API revoquee."):
         llm_calls.call_llm(
-            db_session,
             client,
-            user_id=user.id,
             component=Component.ARTICLE_GENERATION,
             messages=_MESSAGES,
             model_name="claude-opus-5",
@@ -94,21 +132,66 @@ def test_error_journals_status_error_and_reraises(db_session: Session) -> None:
     assert call.cost_estimate is None
 
 
-def test_error_record_survives_a_rollback(db_session: Session) -> None:
-    """Reproduit le rollback que declenche `get_session` sur une exception.
+def test_validation_error_is_never_journaled(db_session: Session) -> None:
+    """Aucun appel emis : pas d'enregistrement `llm_calls` fantome."""
+    user = factories.make_user(db_session)
+    db_session.commit()
+    client = _ValidationFailingClient(user_id=user.id)
 
-    Sans le commit explicite du chemin d'echec, ce test tomberait exactement
-    comme le defaut C1 du jalon 2 : l'enregistrement d'echec existerait le
-    temps du test, mais jamais en production.
+    with pytest.raises(LLMValidationError):
+        llm_calls.call_llm(
+            client,
+            component=Component.ARTICLE_GENERATION,
+            messages=_MESSAGES,
+            model_name="claude-opus-5",
+            params=_PARAMS,
+        )
+
+    assert db_session.scalar(select(LLMCall).where(LLMCall.user_id == user.id)) is None
+
+
+def test_unexpected_exception_is_still_journaled(db_session: Session) -> None:
+    """Un bug d'adaptateur hors `LLMError` ne doit pas disparaitre sans trace."""
+    user = factories.make_user(db_session)
+    db_session.commit()
+    client = _CrashingClient(user_id=user.id)
+
+    with pytest.raises(AttributeError):
+        llm_calls.call_llm(
+            client,
+            component=Component.ARTICLE_GENERATION,
+            messages=_MESSAGES,
+            model_name="claude-opus-5",
+            params=_PARAMS,
+        )
+
+    call = db_session.scalar(select(LLMCall).where(LLMCall.user_id == user.id))
+    assert call is not None
+    assert call.status == "error"
+    assert "AttributeError" in (call.error_message or "")
+
+
+def test_journal_write_is_independent_of_the_callers_transaction(
+    db_session: Session,
+) -> None:
+    """Ni le commit ni le rollback de l'appelant n'affectent la journalisation.
+
+    Reproduit le rollback que declenche `get_session` sur une exception qui
+    se propage, en presence d'une ecriture non liee encore en attente sur la
+    session de l'appelant (un second utilisateur, jamais committe). Cette
+    ecriture doit disparaitre au rollback ; l'enregistrement `llm_calls`, lui,
+    doit survivre — la preuve que la journalisation n'a jamais partage la
+    transaction de l'appelant, dans aucun des deux sens.
     """
     user = factories.make_user(db_session)
-    client = FailingLLMClient()
+    db_session.commit()
+    client = FailingLLMClient(user_id=user.id)
+
+    unrelated = factories.make_user(db_session)
 
     with pytest.raises(LLMError):
         llm_calls.call_llm(
-            db_session,
             client,
-            user_id=user.id,
             component=Component.ARTICLE_GENERATION,
             messages=_MESSAGES,
             model_name="claude-opus-5",
@@ -117,6 +200,8 @@ def test_error_record_survives_a_rollback(db_session: Session) -> None:
 
     db_session.rollback()
 
+    assert db_session.get(User, unrelated.id) is None
+
     call = db_session.scalar(select(LLMCall).where(LLMCall.user_id == user.id))
     assert call is not None
     assert call.status == "error"
@@ -124,7 +209,9 @@ def test_error_record_survives_a_rollback(db_session: Session) -> None:
 
 def test_unpriced_model_journals_a_null_cost_estimate(db_session: Session) -> None:
     user = factories.make_user(db_session)
+    db_session.commit()
     client = RecordingLLMClient(
+        user_id=user.id,
         completions=[
             LLMCompletion(
                 content="...",
@@ -133,13 +220,11 @@ def test_unpriced_model_journals_a_null_cost_estimate(db_session: Session) -> No
                 model_name="un-modele-non-tarife",
                 provider=LLMProvider.ANTHROPIC,
             )
-        ]
+        ],
     )
 
     llm_calls.call_llm(
-        db_session,
         client,
-        user_id=user.id,
         component=Component.ARTICLE_GENERATION,
         messages=_MESSAGES,
         model_name="un-modele-non-tarife",
@@ -158,7 +243,11 @@ def test_optional_fields_are_passed_through(db_session: Session) -> None:
     target_id = factories.make_article(
         db_session, user=user, run=run, prompt_version=prompt_version
     ).id
+    # Toutes les FK referencees ci-dessous doivent etre committees avant
+    # l'appel : la journalisation ecrit sur une session independante.
+    db_session.commit()
     client = RecordingLLMClient(
+        user_id=user.id,
         completions=[
             LLMCompletion(
                 content="...",
@@ -167,13 +256,11 @@ def test_optional_fields_are_passed_through(db_session: Session) -> None:
                 model_name="claude-opus-5",
                 provider=LLMProvider.ANTHROPIC,
             )
-        ]
+        ],
     )
 
     llm_calls.call_llm(
-        db_session,
         client,
-        user_id=user.id,
         component=Component.SOCIAL_REPURPOSING,
         messages=_MESSAGES,
         model_name="claude-opus-5",

@@ -85,6 +85,64 @@ reste des données de tenant ; seule la vérification que la migration
 elle-même s'applique sans erreur couvre le contenu semé, au même titre que
 pour `sources` avant l'ajout de `SEEDED_TABLES`.
 
+**Audit de sécurité (`security-auditor`, obligatoire — assemblage de prompt et
+résolution de credential) : 0 critique, 5 importants, 7 mineurs. Les 5
+importants corrigés dans la même branche avant de considérer le jalon
+terminé** :
+
+1. **Délimiteur `<monitoring_signals>` non scellé.** Un titre ou un résumé de
+   signal contenant littéralement la séquence `</monitoring_signals>`
+   traversait intact et sortait du bloc délimité — la mitigation « strictement
+   délimité » de `16-securite-transverse.md` reposait sur une convention
+   textuelle qu'une source externe contrôlait. Corrigé en profondeur, pas
+   seulement dans le prompt : `sanitize_external_text` et une nouvelle
+   `sanitize_external_url` (`app/services/monitoring.py`, jalon 4) neutralisent
+   désormais tout chevron plutôt qu'un nom de balise précis — générique, donc
+   valable quel que soit le nom que choisira un futur prompt.
+2. **Le prompt accordait l'autorité d'instruction au message utilisateur
+   portant l'angle**, alors que cet angle peut lui-même être une proposition
+   générée par LLM à partir des mêmes signaux non fiables
+   (`02-calendrier-editorial.md`) — un canal d'injection au second ordre ouvert
+   par la rédaction du prompt elle-même. Reformulé : seul le message système
+   fait autorité, l'angle est explicitement une donnée à développer.
+3. **`call_llm` recevait `user_id` en paramètre libre, découplé du client** qui
+   porte pourtant la clé API d'un utilisateur précis — un client réutilisé ou
+   mis en cache aurait pu journaliser un appel sous la mauvaise identité
+   (facturation et historique croisés entre tenants). Le contrat `LLMClient`
+   porte désormais `user_id` à la construction ; `call_llm` ne le reçoit plus
+   du tout, il le lit du client.
+4. **Le commit explicite du chemin d'échec s'exécutait sur la session de
+   l'appelant.** Correct pour le verrouillage de connexion et l'audit de
+   callback OAuth, qui s'exécutent en tout début de requête sans rien d'autre
+   en attente — faux pour `call_llm`, invoqué au milieu d'une transaction
+   d'orchestration plus large : ce commit aurait rendu durable tout l'état
+   partiel du run avant même que l'étape suivante ait pu échouer.
+5. **Le chemin succès ne committait pas du tout** (`session.flush()` seul) :
+   l'enregistrement de l'appel réellement facturé pouvait disparaître si une
+   étape ultérieure de la même transaction échouait — l'asymétrie inverse du
+   risque, puisque les échecs (gratuits) survivaient et les succès (facturés)
+   non.
+
+Les points 4 et 5 partagent la même correction : `llm_calls.py` écrit
+désormais sur sa **propre session**, liée au même moteur, committée
+immédiatement et indépendamment du sort de la transaction appelante — dans les
+deux sens. Conséquence documentée dans le module : tout identifiant référencé
+(`run_id`, `target_id`, `prompt_version_id`) doit déjà être committé au moment
+de l'appel, sans quoi l'écriture échoue sur une violation de clé étrangère. Pas
+une contrainte nouvelle en pratique — on ne peut de toute façon pas référencer
+un `Article`/`SocialPost` qui n'existe pas encore avec un contenu, celui que
+l'appel LLM s'apprête justement à produire.
+
+Trois correctifs mineurs supplémentaires : journalisation étendue à toute
+exception (pas seulement `LLMError`, pour ne pas perdre trace d'un bug
+d'adaptateur après un appel facturé) ; une exception `LLMValidationError`
+distincte pour les échecs de validation locale (garde-fou `temperature`,
+message utilisateur absent) qui ne représentent aucun appel effectif et ne
+doivent donc jamais être journalisés ; et les messages `user` consécutifs
+désormais regroupés en un seul avant l'envoi, l'API exigeant une alternance
+stricte des rôles — un défaut qu'aucun test hors-ligne ne pouvait révéler
+autrement.
+
 ### 2026-08-02 — Jalon 4 : veille, et une option de spec devenue caduque
 
 **Déclencheur** : implémentation de `01-veille.md`, qui laissait explicitement

@@ -13,6 +13,7 @@ utilisent les doublures de `app/services/llm_doubles.py`
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from typing import Any
 
@@ -32,16 +33,24 @@ from app.services.llm import (
     LLMCompletion,
     LLMError,
     LLMMessage,
+    LLMValidationError,
+    format_error_message,
     split_system,
 )
 
 
 class AnthropicLLMClient:
-    """Client Anthropic, derriere le contrat `LLMClient`."""
+    """Client Anthropic, derriere le contrat `LLMClient`.
+
+    `user_id` identifie l'utilisateur dont le credential a servi a construire
+    ce client — jamais recu en parametre libre par `call_llm`
+    (`app/services/llm.py`, `LLMClient`).
+    """
 
     provider = LLMProvider.ANTHROPIC
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, *, user_id: uuid.UUID) -> None:
+        self.user_id = user_id
         self._client = anthropic.Anthropic(api_key=api_key)
 
     def complete(
@@ -54,13 +63,27 @@ class AnthropicLLMClient:
         # Echec explicite plutot qu'un parametre silencieusement ignore : les
         # modeles Claude actuels (4.6 et ulterieurs) rejettent `temperature`
         # avec une erreur 400 — cf. `app/services/llm.py`, `GenerationParams`.
+        # `LLMValidationError` et non `LLMError` : aucun appel n'a encore ete
+        # emis, `call_llm` ne doit donc rien journaliser pour ce cas.
         if params.temperature is not None:
-            raise LLMError(
+            raise LLMValidationError(
                 "L'adaptateur Anthropic ne supporte pas le parametre "
                 "'temperature' sur les modeles Claude actuels."
             )
 
         system_text, user_messages = split_system(messages)
+
+        # Un seul message `user`, jamais un par element de `user_messages` :
+        # l'API Messages exige une alternance stricte des roles et rejette
+        # deux messages `user` consecutifs. Le contrat `LLMClient` n'expose
+        # que `system`/`user` (`MessageRole`) — regrouper est donc toujours
+        # correct, pas une perte d'information.
+        user_content = "\n\n".join(message.content for message in user_messages)
+        if not user_content.strip():
+            raise LLMValidationError(
+                "Aucun message utilisateur fourni : l'API Anthropic exige au "
+                "moins un message de role 'user'."
+            )
 
         # `system` omis plutot que passe vide : le SDK exige `Omit` (ou un
         # sentinel de version), pas `None`/`""`, pour signifier « absent ».
@@ -69,10 +92,7 @@ class AnthropicLLMClient:
         create_kwargs: dict[str, Any] = {
             "model": model_name,
             "max_tokens": params.max_tokens,
-            "messages": [
-                {"role": "user", "content": message.content}
-                for message in user_messages
-            ],
+            "messages": [{"role": "user", "content": user_content}],
         }
         if system_text:
             create_kwargs["system"] = system_text
@@ -84,8 +104,13 @@ class AnthropicLLMClient:
             # `APIConnectionError` : la distinction retry/non-retry est du
             # ressort de l'orchestration (jalon 9), pas de cette interface,
             # dont le role est de normaliser — pas de propager la hierarchie
-            # d'exceptions propre au SDK.
-            raise LLMError(str(exc)) from exc
+            # d'exceptions propre au SDK. `from None` et message borne : une
+            # cle API malformee peut apparaitre dans l'exception bas niveau du
+            # transport HTTP, `format_error_message` ne conserve que le
+            # message de l'exception Anthropic elle-meme, et `from None`
+            # empeche la chaine complete (donc l'exception de transport
+            # d'origine) de se retrouver dans un log applicatif.
+            raise LLMError(format_error_message(exc)) from None
 
         content = "".join(
             block.text for block in response.content if block.type == "text"

@@ -7,10 +7,14 @@ from __future__ import annotations
 
 from app.models import LLMProvider
 from app.services.llm import (
+    ERROR_MESSAGE_MAX_LENGTH,
     GenerationParams,
     LLMCompletion,
+    LLMError,
     LLMMessage,
+    LLMValidationError,
     MessageRole,
+    format_error_message,
     split_system,
 )
 
@@ -55,3 +59,25 @@ def test_generation_params_temperature_defaults_to_none() -> None:
     params = GenerationParams(max_tokens=1000)
 
     assert params.temperature is None
+
+
+def test_llm_validation_error_is_an_llm_error() -> None:
+    """Sous-classe : `call_llm` doit pouvoir capturer l'une avant l'autre.
+
+    `except LLMValidationError` doit s'evaluer avant un `except LLMError`
+    plus large, sans quoi ce dernier absorberait aussi les erreurs de
+    validation qu'il ne doit pas journaliser.
+    """
+    assert issubclass(LLMValidationError, LLMError)
+
+
+class TestFormatErrorMessage:
+    def test_includes_the_exception_class_name(self) -> None:
+        message = format_error_message(ValueError("cle invalide"))
+
+        assert message == "ValueError: cle invalide"
+
+    def test_truncates_long_messages(self) -> None:
+        message = format_error_message(RuntimeError("x" * 1000))
+
+        assert len(message) == ERROR_MESSAGE_MAX_LENGTH

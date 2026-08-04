@@ -19,12 +19,25 @@ qu'un seul d'entre eux exigerait finirait par contraindre les deux autres.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
 from app.models import LLMProvider
+
+#: Borne appliquee a tout message d'erreur avant journalisation ou remontee.
+#: Un audit de securite du jalon 5 a signale qu'une erreur fournisseur peut
+#: reechoir des fragments de la requete d'origine — `llm_calls.error_message`
+#: est une table de mesure de cout, pas un journal destine a conserver du
+#: texte brut non maitrise sans limite.
+ERROR_MESSAGE_MAX_LENGTH = 500
+
+
+def format_error_message(exc: BaseException) -> str:
+    """Formate une exception pour journalisation, borne en longueur."""
+    return f"{type(exc).__name__}: {exc}"[:ERROR_MESSAGE_MAX_LENGTH]
 
 
 class MessageRole(StrEnum):
@@ -97,11 +110,34 @@ class LLMError(RuntimeError):
     """
 
 
+class LLMValidationError(LLMError):
+    """Echec de validation locale, avant tout appel reseau.
+
+    Distincte de `LLMError` : aucun appel n'a ete emis vers le fournisseur, ce
+    qui ne correspond a rien de ce que `llm_calls` doit journaliser (« un
+    enregistrement par appel **effectif** », `09-stockage.md`). Un audit de
+    securite du jalon 5 a signale que le garde-fou `temperature` de
+    `llm_anthropic.py` produisait sinon un enregistrement fantome.
+    """
+
+
 class LLMClient(Protocol):
-    """Contrat commun a toutes les implementations de fournisseur."""
+    """Contrat commun a toutes les implementations de fournisseur.
+
+    `user_id` porte l'identite du credential utilise pour construire ce
+    client — resolu une fois, a la creation, jamais recu en parametre libre
+    par `call_llm`. Un audit de securite du jalon 5 a signale qu'un `user_id`
+    fourni independamment du client (donc de la cle API qu'il porte) ouvrait
+    la possibilite qu'un client reutilise ou mis en cache journalise un appel
+    sous l'identite d'un autre utilisateur que celui dont la cle a
+    effectivement servi.
+    """
 
     #: Fournisseur servi, journalise tel quel dans `llm_calls.provider`.
     provider: LLMProvider
+
+    #: Utilisateur dont le credential a servi a construire ce client.
+    user_id: uuid.UUID
 
     def complete(
         self,
