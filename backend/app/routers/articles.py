@@ -1,0 +1,239 @@
+"""Lecture, edition et revue des articles (`11-backend-api.md`).
+
+`03-generation-article.md#contrat-de-sortie`,
+`05-revue-humaine.md#revue-de-l-article-obligatoire-en-premier`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from app.db import get_session
+from app.dependencies import CurrentUser
+from app.errors import ApiError
+from app.models import (
+    TARGET_TYPE_ARTICLE,
+    Article,
+    ContentStatus,
+    Correction,
+    Review,
+    Run,
+    RunStatus,
+    SocialPost,
+)
+from app.schemas.generation import (
+    ArticleListResponse,
+    ArticleResponse,
+    ArticleUpdate,
+    ContentStatusOut,
+    SocialPostResponse,
+)
+from app.schemas.review import ReviewAction, ReviewCreate, ReviewResponse
+
+router = APIRouter(prefix="/articles", tags=["articles"])
+
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def _to_response(article: Article) -> ArticleResponse:
+    return ArticleResponse(
+        id=article.id,
+        run_id=article.run_id,
+        topic_id=article.topic_id,
+        prompt_version_id=article.prompt_version_id,
+        llm_provider_used=article.llm_provider_used,
+        title=article.title,
+        body_markdown=article.body_markdown,
+        status=ContentStatusOut(article.status.value),
+        created_at=article.created_at,
+    )
+
+
+def _social_post_to_response(post: SocialPost) -> SocialPostResponse:
+    return SocialPostResponse(
+        id=post.id,
+        article_id=post.article_id,
+        platform=post.platform,
+        prompt_version_id=post.prompt_version_id,
+        content=post.content,
+        status=ContentStatusOut(post.status.value),
+        created_at=post.created_at,
+    )
+
+
+def _get_owned_article(
+    session: Session, user: CurrentUser, article_id: uuid.UUID
+) -> Article:
+    """404 — et non 403 — pour un article d'un autre tenant.
+
+    (`11-backend-api.md#application-de-la-dependance-d-authentification`).
+    """
+    article = session.scalar(
+        select(Article).where(Article.id == article_id, Article.user_id == user.id)
+    )
+    if article is None:
+        raise ApiError(
+            status_code=404, error_code="not_found", message="Article introuvable."
+        )
+    return article
+
+
+@router.get("")
+def list_articles(
+    session: SessionDep,
+    current_user: CurrentUser,
+    article_status: Annotated[ContentStatusOut | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ArticleListResponse:
+    conditions = [Article.user_id == current_user.id]
+    if article_status is not None:
+        conditions.append(Article.status == ContentStatus(article_status.value))
+
+    total = (
+        session.scalar(select(func.count()).select_from(Article).where(*conditions))
+        or 0
+    )
+    articles = session.scalars(
+        select(Article)
+        .where(*conditions)
+        .order_by(Article.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+
+    return ArticleListResponse(
+        items=[_to_response(article) for article in articles],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{article_id}")
+def read_article(
+    article_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+) -> ArticleResponse:
+    return _to_response(_get_owned_article(session, current_user, article_id))
+
+
+@router.patch("/{article_id}")
+def update_article(
+    article_id: uuid.UUID,
+    payload: ArticleUpdate,
+    session: SessionDep,
+    current_user: CurrentUser,
+) -> ArticleResponse:
+    """Edition manuelle directe — independante du flux de revue.
+
+    Voir `app/schemas/generation.py`, `ArticleUpdate` pour la distinction
+    avec `POST /articles/{id}/review` (action `edited`).
+    """
+    article = _get_owned_article(session, current_user, article_id)
+
+    if payload.title is not None:
+        article.title = payload.title.strip()
+    if payload.body_markdown is not None:
+        article.body_markdown = payload.body_markdown.strip()
+
+    session.flush()
+    return _to_response(article)
+
+
+@router.get("/{article_id}/social-posts")
+def list_article_social_posts(
+    article_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+) -> list[SocialPostResponse]:
+    article = _get_owned_article(session, current_user, article_id)
+    posts = session.scalars(
+        select(SocialPost)
+        .where(SocialPost.article_id == article.id)
+        .order_by(SocialPost.created_at)
+    ).all()
+    return [_social_post_to_response(post) for post in posts]
+
+
+@router.post("/{article_id}/review", status_code=status.HTTP_201_CREATED)
+def review_article(
+    article_id: uuid.UUID,
+    payload: ReviewCreate,
+    session: SessionDep,
+    current_user: CurrentUser,
+) -> ReviewResponse:
+    """`05-revue-humaine.md#revue-de-l-article-obligatoire-en-premier`.
+
+    Trois actions : `approved` et `edited` approuvent (`edited` remplace au
+    passage `body_markdown` par `edited_content`) ; `rejected` rejette et
+    **cascade** sur les `social_posts` derives, qui ne sont plus pertinents,
+    et termine le run sans publication
+    (`05-revue-humaine.md#semantique-de-runs-status-completed` : `completed`
+    ne signifie pas publie).
+    """
+    article = _get_owned_article(session, current_user, article_id)
+
+    if article.status != ContentStatus.DRAFT:
+        raise ApiError(
+            status_code=409,
+            error_code="article_not_reviewable",
+            message="Cet article n'est plus en attente de revue.",
+        )
+
+    if payload.action == ReviewAction.EDITED:
+        # Garanti non None par `ReviewCreate._check_conditional_fields`.
+        assert payload.edited_content is not None
+        article.body_markdown = payload.edited_content.strip()
+        article.status = ContentStatus.APPROVED
+    elif payload.action == ReviewAction.APPROVED:
+        article.status = ContentStatus.APPROVED
+    else:
+        article.status = ContentStatus.REJECTED
+        session.execute(
+            update(SocialPost)
+            .where(SocialPost.article_id == article.id)
+            .values(status=ContentStatus.REJECTED)
+        )
+        run = session.get(Run, article.run_id)
+        if run is not None:
+            run.status = RunStatus.COMPLETED
+            run.finished_at = datetime.now(UTC)
+
+    review = Review(
+        user_id=current_user.id,
+        target_type=TARGET_TYPE_ARTICLE,
+        target_id=article.id,
+        action=payload.action.value,
+        edited_content=(
+            payload.edited_content if payload.action == ReviewAction.EDITED else None
+        ),
+        comment=payload.comment,
+    )
+    session.add(review)
+    session.flush()
+
+    if payload.correction_type is not None:
+        # Garanti non None par le validateur (tout ou rien avec correction_type).
+        assert payload.summary is not None
+        session.add(
+            Correction(
+                review_id=review.id,
+                correction_type=payload.correction_type,
+                summary=payload.summary,
+            )
+        )
+        session.flush()
+
+    return ReviewResponse(
+        id=review.id,
+        target_type=review.target_type,
+        target_id=review.target_id,
+        action=ReviewAction(review.action),
+        edited_content=review.edited_content,
+        comment=review.comment,
+        reviewed_at=review.reviewed_at,
+    )

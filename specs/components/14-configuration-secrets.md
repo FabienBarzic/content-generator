@@ -130,7 +130,13 @@ et faciliter l'audit/la purge en cas de suppression de compte.
 - Toute erreur d'authentification renvoyée par un fournisseur (401/403) lors
   d'un appel doit déclencher automatiquement le passage de
   `credential_references.status` à `expired`, sans attendre une action
-  utilisateur.
+  utilisateur — **sauf pour un credential OAuth disposant d'un refresh
+  token** (§4.2 ci-dessus) : un 401/403 y déclenche d'abord une tentative de
+  rafraîchissement (`#tokens-oauth-linkedin-twitter-x`, point 5), `expired`
+  n'intervenant que si ce rafraîchissement échoue lui-même (point 6) ou
+  qu'aucun refresh token n'est disponible. Pour les credentials sans
+  mécanisme de rafraîchissement (clés API LLM), cette règle s'applique donc
+  directement, sans étape intermédiaire.
 
 ## 8. Interfaces avec les autres composants {#interfaces-avec-les-autres-composants}
 

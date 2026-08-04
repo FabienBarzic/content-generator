@@ -14,6 +14,7 @@ from app.errors import register_error_handlers
 from app.middleware import enforce_rate_limit
 from app.routers import (
     account,
+    articles,
     auth,
     corrections,
     credentials,
@@ -22,6 +23,7 @@ from app.routers import (
     me,
     placeholders,
     runs,
+    social_posts,
 )
 
 
@@ -49,6 +51,8 @@ def create_app() -> FastAPI:
     app.include_router(me.router)
     app.include_router(editorial_topics.router)
     app.include_router(runs.router)
+    app.include_router(articles.router)
+    app.include_router(social_posts.router)
     app.include_router(corrections.router)
     app.include_router(placeholders.router)
 

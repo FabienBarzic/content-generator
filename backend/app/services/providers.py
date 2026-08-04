@@ -56,6 +56,21 @@ class OAuthClient(Protocol):
         self, platform: SocialPlatform, *, code: str, redirect_uri: str
     ) -> OAuthTokens: ...
 
+    def refresh(self, platform: SocialPlatform, tokens: OAuthTokens) -> OAuthTokens:
+        """Echange un refresh token contre un nouvel access token.
+
+        `14-configuration-secrets.md#tokens-oauth-linkedin-twitter-x` (§4.2.5)
+        impose de rafraichir avant de considerer un credential expire — un
+        access token de courte duree de vie (Twitter/X) ne doit pas forcer une
+        reconnexion complete a chaque publication
+        (`06-publication-api.md#gestion-des-erreurs-et-retry`,
+        `app/services/publication.py`). Leve une exception si le refresh token
+        lui-meme est expire ou revoque cote plateforme — c'est ce cas-la, et
+        uniquement celui-la, que `#gestion-des-erreurs-et-retry` §7 destine au
+        statut `expired`.
+        """
+        ...
+
     def revoke(self, platform: SocialPlatform, tokens: OAuthTokens) -> None:
         """Revoque cote plateforme.
 
@@ -102,6 +117,14 @@ class StubOAuthClient:
         return OAuthTokens(
             access_token=f"access-{platform.value}-{code}",
             refresh_token=f"refresh-{platform.value}-{code}",
+        )
+
+    def refresh(self, platform: SocialPlatform, tokens: OAuthTokens) -> OAuthTokens:
+        if tokens.refresh_token is None:
+            raise ValueError("Aucun refresh token a echanger.")
+        return OAuthTokens(
+            access_token=f"refreshed-{platform.value}-{tokens.refresh_token}",
+            refresh_token=tokens.refresh_token,
         )
 
     def revoke(self, platform: SocialPlatform, tokens: OAuthTokens) -> None:

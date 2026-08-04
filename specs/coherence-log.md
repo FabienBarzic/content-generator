@@ -19,6 +19,115 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-05 — Jalon 7 : revue humaine + publication, deux interprétations et une contradiction de spec tranchée avec l'utilisateur
+
+**Déclencheur** : implémentation de `05-revue-humaine.md` et
+`06-publication-api.md`.
+
+**`PATCH /articles/{id}` et `POST /articles/{id}/review` (action `edited`) sont
+deux mécanismes distincts, pas un seul.** `11-backend-api.md` décrit
+`PATCH /articles/{id}` comme « utilisée par `05-revue-humaine.md` pour l'action
+`edited` », ce qui pourrait suggérer un seul chemin de code. Implémenté comme
+deux endpoints séparés : `PATCH` est une édition manuelle directe, sans passer
+par le workflow de revue ; `POST .../review` avec `action = edited` porte son
+propre champ `edited_content`, distinct du corps de la requête `PATCH`, et
+c'est lui seul qui crée un enregistrement `reviews` et fait transitionner
+`content_status`. Conséquence assumée, documentée dans
+`app/schemas/generation.py` : un `PATCH` sur un article déjà `approved` (ou
+déjà publié) modifie le contenu sans laisser de trace dans `reviews`, ce que
+`08-post-mortem.md` ne peut alors pas consommer. Sans risque réel en v1
+(l'auteur de l'édition et le relecteur sont la même personne), documenté
+comme point à revisiter si `05-revue-humaine.md#evolution-future-hors-v1`
+(revue déléguée à un tiers) se concrétise.
+
+**Aucun adaptateur `SocialPublisherClient` réel n'est branché.** Contrairement
+à Tavily (`01-veille.md`, jalon 4) ou Anthropic (`03-generation-article.md`,
+jalon 5), aucune spec ne documente le format d'appel des API de publication
+LinkedIn/Twitter. Brancher un adaptateur sur la base d'une hypothèse non
+vérifiée reproduirait exactement l'erreur déjà commise et corrigée au jalon 4
+(fournisseur de recherche cité de mémoire, jamais existé). Seuls le `Protocol`
+et des doubles de test existent (`app/services/publication_doubles.py`) ;
+l'adaptateur réel reste à écrire, au jalon où le format d'API réel sera
+disponible.
+
+**Idempotence de publication portée par un index unique complet, pas partiel.**
+Première version de `create_pending_publication` : ne bloquait la création
+que si une publication existante était `pending` ou `published`, ce qui
+laissait passer une seconde ligne après un `failed` — contredisant
+`06-publication-api.md#gestion-des-erreurs-et-retry` (« réutilisant le même
+enregistrement, pas de duplication »). Corrigé avant tout test écrit : index
+unique complet sur `publications.social_post_id` (migration `0007`), au plus
+une publication par post social, quel que soit son statut ; toute reprise
+mute la ligne existante en place.
+
+**Audit de sécurité (`security-auditor`, obligatoire — première résolution de
+credential OAuth de bout en bout, et nouveaux endpoints exposant du contenu
+utilisateur) : 0 critique, 4 importants, 5 mineurs.**
+
+1. **`attempt_publication` ne vérifiait l'appartenance ni de `social_post` ni
+   de `publication` à l'utilisateur fourni** — pas exploitable aujourd'hui
+   (aucun appelant, l'orchestration n'existe pas), mais dérogeait à la
+   convention établie au jalon 6 (vérification explicite d'appartenance de
+   chaque objet avant usage). Corrigé : garde en tête de fonction (`Article`
+   résolu depuis `social_post.article_id`, comparé à `user.id` ; `publication.
+   social_post_id` comparé à `social_post.id`), échec dur (`ValueError`).
+2. **Panne du magasin de secrets confondue avec un vrai rejet de la
+   plateforme.** Un secret introuvable ou illisible (`OAuthSecretUnreadableError`)
+   déclenchait la même `AuthenticationError` qu'un 401/403 réel, marquant le
+   credential `expired` — y compris par-dessus un `revoked` choisi
+   explicitement par l'utilisateur. Corrigé : nouvelle exception
+   `CredentialUnavailableError`, distincte d'`AuthenticationError` ; la panne
+   de secret échoue la publication sans toucher au statut du credential, et
+   `_expire_credential` n'écrase jamais un statut déjà non `valid`.
+3. **`publications.error_message` était un passage direct, non borné et non
+   filtré, d'une chaîne d'origine tierce** vers la base puis vers le client
+   (`GET /social-posts/{id}/publication`) — aucun adaptateur réel n'existant
+   encore pour vérifier qu'il ne loggerait jamais le jeton d'accès dans son
+   message d'erreur. Corrigé : troncature systématique (500 caractères) et
+   neutralisation défensive du jeton s'il apparaît dans le message, côté
+   service plutôt que sur la confiance dans le futur adaptateur ; contrat
+   documenté explicitement dans le `Protocol SocialPublisherClient`.
+4. **Contradiction interne au corpus de specs, non signalée avant l'audit** :
+   `14-configuration-secrets.md` §4.2.5 impose de rafraîchir un access token
+   expiré via le refresh token avant de considérer le credential perdu,
+   §4.2.6 réservant `expired` au seul cas où le refresh token lui-même est
+   mort ; §7 du même fichier disait, lu littéralement, que **tout** 401/403
+   doit faire passer le statut à `expired` sans exception. Le code initial ne
+   suivait que §7, ce qui aurait expiré la connexion à chaque publication dès
+   qu'un access token de courte durée de vie (Twitter/X) arrivait à échéance.
+   **Remonté explicitement à l'utilisateur avant correction** (`CLAUDE.md
+   §7`) : décision prise d'implémenter le rafraîchissement —
+   `OAuthClient.refresh` (nouveau, `app/services/providers.py`), une seule
+   nouvelle tentative après rafraîchissement, `expired` réservé au cas où le
+   refresh échoue lui-même ou où aucun refresh token n'est disponible.
+   `14-configuration-secrets.md` §7 corrigé en conséquence : la règle
+   générale reste valide pour les credentials sans mécanisme de
+   rafraîchissement (clés API LLM), mais renvoie désormais explicitement vers
+   §4.2 pour le cas OAuth, plutôt que de le contredire.
+
+Constats mineurs, tous corrigés à la demande de l'utilisateur : absence
+d'entrée `audit_log` sur l'expiration automatique d'un credential (nouvel
+évènement `EVENT_CREDENTIAL_EXPIRED`) ; absence de `max_length` sur
+`body_markdown`/`content`/`edited_content` (bornes ajoutées, `50 000` et
+`5 000` caractères, choix arbitraire documenté comme tel — aucune limite par
+plateforme n'est vérifiée, hors périmètre v1) ; un secret sans `access_token`
+propagé comme jeton vide (traité désormais comme illisible, même chemin
+qu'un secret absent). Deux constats mineurs restants, volontairement non
+corrigés — l'audit lui-même concluait à une action différée : le double de
+test `RecordingSocialPublisherClient` n'a pas de garde *fail closed*
+(aucun accesseur `get_social_publisher_client()` n'existe encore pour en
+avoir besoin — à écrire en même temps que l'adaptateur réel, jalon 10) ; le
+`session.rollback()` de `create_pending_publication` sur violation de
+contrainte, sans risque avec l'unique appelant actuel (le routeur HTTP), mais
+à remplacer par un `SAVEPOINT` si l'orchestration l'invoque un jour au sein
+d'une transaction plus large (même remarque que `runs.py`).
+
+**Action** : tous les correctifs ci-dessus appliqués avant de considérer le
+jalon terminé, tests dédiés ajoutés pour chacun
+(`tests/test_publication_service.py`).
+
+---
+
 ### 2026-08-02 — Jalon 6 : chaîne de génération, deux ambiguïtés de spec résolues en implémentant
 
 **Déclencheur** : implémentation de `02-calendrier-editorial.md`,
