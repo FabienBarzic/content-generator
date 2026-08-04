@@ -19,6 +19,119 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-02 — Jalon 6 : chaîne de génération, deux ambiguïtés de spec résolues en implémentant
+
+**Déclencheur** : implémentation de `02-calendrier-editorial.md`,
+`03-generation-article.md` et `04-declinaison-sociale.md`.
+
+**Déclinaison sociale : un prompt unique, mais deux appels par plateforme —
+pas un seul appel produisant les deux.** `04-declinaison-sociale.md#principes`
+demandait explicitement de trancher entre prompt unique et prompts séparés ; le
+prompt écrit au jalon 5 (`prompts/social_repurposing/v1.md`) tranchait pour un
+prompt unique mais l'implémentait comme **un seul appel produisant LinkedIn et
+Twitter en une réponse** — contredisant `#contrat-de-sortie`, qui précise sans
+ambiguïté « un appel par plateforme, donc deux appels minimum par run » et « un
+`llm_calls` par plateforme ». Corrigé avant tout déploiement (rien n'avait
+consommé le prompt encore) : le prompt reste unique (un seul fichier, un seul
+`prompt_versions`), mais chaque appel précise la plateforme ciblée dans le
+message utilisateur et ne produit qu'un post. Deux appels, donc deux
+`llm_calls`, par run.
+
+**Sourcing de l'article : le format de sortie du jalon 5 ne permettait pas de
+distinguer les signaux « effectivement cités » (`#contrat-de-sortie`) de
+l'ensemble des signaux fournis en contexte.** Sans cette distinction,
+`article_sources` n'avait que deux options aussi mauvaises l'une que l'autre :
+tout enregistrer (perd le sens du mot « effectivement »), ou rien enregistrer
+(perd la traçabilité que la table existe pour garantir). Corrigé en ajoutant au
+format de sortie une ligne finale machine-lisible (`Sources citées : url1,
+url2`), que le code fait correspondre aux signaux du contexte **uniquement par
+URL exacte dans la liste déjà scopée au tenant reçue en paramètre** — jamais
+par une requête large qui pourrait, sur une coïncidence d'URL, relier
+l'article au signal d'un autre utilisateur.
+
+**`target_id` de `llm_calls` n'a pas de contrainte FK SQL** (`app/models/generation.py`,
+FK polymorphe non contrainte) : exploité pour résoudre la causalité
+article/appel — l'UUID de l'`Article` ou du `SocialPost` est généré **avant**
+l'appel LLM qui produit son contenu, passé comme `target_id`, puis réutilisé
+comme `id` de la ligne créée après coup. Le contenu ne peut pas exister avant
+l'appel qui le produit ; sans cette astuce, `target_id` n'aurait jamais pu
+référencer l'objet qu'il désigne.
+
+**Pénalité de récence de la sélection d'angle : la spec et le schéma ne
+s'accordent pas sur le nom du signal.**
+`02-calendrier-editorial.md#mecanique-de-selection-par-run` parle de « récence
+de dernière **proposition** » ; `editorial_topics` (`09-stockage.md`) ne porte
+qu'un champ `last_used_at`. Interprété comme la dernière **sélection** — seule
+information disponible, et cohérente avec l'objectif énoncé par la spec
+elle-même (« éviter qu'un même sujet à poids élevé écrase systématiquement les
+autres »). Fenêtre de refroidissement et facteur de pénalité mis en
+configuration (`editorial_topic_cooldown_days`, `editorial_topic_recency_penalty`),
+pénalité **temporaire** au sens littéral : passé la fenêtre, le poids configuré
+s'applique de nouveau sans restriction.
+
+**Proposition d'angle : aucun `prompt_versions` dédié.** La migration de seed
+du jalon 5 ne sème que `article_generation` et `social_repurposing`
+(`03-generation-article.md#creation-de-la-premiere-version-v1`) ; l'appel
+« léger » de proposition d'angle (`#mecanique-de-selection-par-run`) n'a donc
+pas de version gérée par l'équipe produit. Traité comme un prompt inline, non
+versionné, avec `llm_calls.prompt_version_id = NULL` — colonne nullable prévue
+pour ce cas. Pas une lacune du schéma, juste hors du périmètre que la spec fixe
+au cycle de vie des versions de prompt.
+
+**Isolation multi-tenant en défense en profondeur.** Chaque fonction de la
+chaîne (`editorial_calendar.propose_new_topics`,
+`article_generation.generate_article`, `social_repurposing.generate_social_post`)
+vérifie explicitement que chaque objet reçu (angle, signaux, article)
+appartient au `user_id` du run avant de l'utiliser dans un prompt — pas
+seulement une confiance dans le fait que l'appelant a bien scopé sa requête en
+amont (`03-generation-article.md#principes` : « le contexte assemblé pour un
+run ne doit contenir que des données du `user_id` de ce run, sans exception »).
+
+**Audit de sécurité (`security-auditor`, obligatoire — assemblage de prompt
+sur les trois composants) : 0 critique, 3 importants, 9 mineurs. Les trois
+importants partageaient une même lacune de méthode — les objets *contenu*
+(angle, signaux, article) étaient vérifiés, les deux objets porteurs d'une
+*identité* de tenant sans porter de contenu (`Run`, client LLM) ne
+l'étaient pas — corrigés dans la même branche avant de considérer le jalon
+terminé** :
+
+1. **Angle proposé par LLM réinjecté sans assainissement ni délimitation.**
+   `angle_label` provenant d'une proposition automatique (donc indirectement
+   issue de `monitoring_signals` non fiables) traversait jusqu'à devenir un
+   `EditorialTopic` persistant, puis réinjecté en texte libre — hors de tout
+   bloc délimité — dans le prompt de génération d'article. Corrigé aux deux
+   points : assainissement (`monitoring.sanitize_external_text`, même
+   traitement qu'un signal de veille) à la création dans
+   `editorial_calendar.propose_new_topics`, et délimitation
+   (`<angle>...</angle>`) à l'usage dans `article_generation._build_messages`
+   — un angle saisi manuellement par l'utilisateur via l'API n'a pas besoin
+   du premier traitement (donnée de confiance, pas externe), mais bénéficie
+   du second par cohérence structurelle.
+2. **`run.user_id` jamais confronté à `user.id`.** Un `Run` mal propagé par
+   la future orchestration aurait pu faire produire un article et journaliser
+   des `llm_calls` sous le couple `(user_id, run_id)` de deux tenants
+   différents. Corrigé en ajoutant la vérification dans les trois services, et
+   en faisant porter le `run` en objet (plus une simple `run_id`) jusque dans
+   `editorial_calendar.py`, pour permettre le contrôle sans requête
+   supplémentaire.
+3. **Le client LLM (donc la clé API et l'imputation du coût) jamais confronté
+   à `user.id`.** Un `ResolvedLLMProvider` mal propagé aurait fait générer le
+   contenu d'un tenant avec la clé API d'un autre, coût compris. Corrigé par
+   la même vérification systématique (`provider.client.user_id == user.id`),
+   avant tout assemblage de prompt.
+
+Corrections mineures notables : les URLs citées par le modèle sont
+dédupliquées avant la création des `article_sources` (une répétition aurait
+violé la clé primaire, après un appel déjà facturé) ; `sanitize_external_url`
+aligné sur sa jumelle textuelle (espaces internes écrasés, longueur bornée,
+schéma restreint à `http(s)`) ; `_format_signals`, dupliqué à l'identique
+entre deux modules alors qu'il porte la mitigation la plus sensible du jalon,
+centralisé dans `monitoring.format_signals_for_prompt` ; le corps d'article
+délimité (`<article>...</article>`) dans le prompt de déclinaison sociale par
+la même cohérence ; et des tests dédiés qui inspectent désormais réellement
+les messages `system`/`user` assemblés, plutôt que de faire confiance à la
+lecture du code.
+
 ### 2026-08-02 — Jalon 5 : interface LLM, tarification et versionnement des prompts
 
 **Déclencheur** : implémentation de

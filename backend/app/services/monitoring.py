@@ -97,19 +97,54 @@ def sanitize_external_text(value: str | None, *, max_length: int) -> str | None:
     return cleaned[:max_length].rstrip()
 
 
+# Seuls schemas attendus d'un resultat de recherche web
+# (`app/services/search_tavily.py`). Un audit de securite du jalon 6 a
+# signale l'absence de controle de schema : une URL `javascript:`/`data:`
+# traversait jusqu'au stockage, prete a devenir un vecteur le jour ou un
+# frontend rendrait les sources en liens cliquables.
+_ALLOWED_URL_SCHEMES = ("http://", "https://")
+
+
 def sanitize_external_url(value: str) -> str:
     """Neutralise une URL issue d'une source externe.
 
-    Distinct de `sanitize_external_text` : une URL n'a pas de longueur a
-    tronquer au sens du copyright, et les marqueurs d'instruction n'ont
-    aucune raison de s'y appliquer. Seuls les caracteres de controle et les
-    chevrons (meme vecteur d'evasion du delimiteur de prompt que pour
-    `title`/`summary`) y sont neutralises.
+    Distinct de `sanitize_external_text` sur un point seulement : les
+    marqueurs d'instruction n'ont aucune raison de s'appliquer a une URL.
+    Caracteres de controle, chevrons, espaces internes et longueur excessive
+    sont neutralises de la meme facon — un audit de securite du jalon 6 a
+    signale que cette fonction en faisait auparavant moins que sa jumelle
+    textuelle, sans que ce soit voulu ni documente. Une URL de schema non
+    http(s) est rejetee (chaine vide, filtree par l'appelant comme un titre
+    illisible).
     """
     cleaned = unicodedata.normalize("NFKC", value)
-    cleaned = _CONTROL_CHARACTERS.sub("", cleaned)
+    cleaned = _CONTROL_CHARACTERS.sub(" ", cleaned)
     cleaned = cleaned.translate(_ANGLE_BRACKETS)
-    return cleaned.strip()
+    cleaned = "".join(cleaned.split())
+
+    if not cleaned.lower().startswith(_ALLOWED_URL_SCHEMES):
+        return ""
+
+    return cleaned[: get_settings().monitoring_url_max_chars]
+
+
+def format_signals_for_prompt(signals: list[MonitoringSignal]) -> str:
+    """Formate des signaux de veille en bloc `<monitoring_signals>` delimite.
+
+    Point de passage **unique** pour cette mise en forme — c'est elle qui
+    porte la mitigation d'injection de prompt du jalon 3
+    (`16-securite-transverse.md#synthese-des-risques-et-mitigations`) — apres
+    qu'un audit de securite du jalon 6 a signale deux copies identiques
+    (`article_generation.py` et `editorial_calendar.py`), libres de diverger
+    silencieusement sur le point le plus sensible du jalon
+    (`17-pratiques-ingenierie.md#dry`).
+    """
+    lines = "\n".join(
+        f"- [{signal.url}] {signal.title}"
+        + (f" — {signal.summary}" if signal.summary else "")
+        for signal in signals
+    )
+    return f"<monitoring_signals>\n{lines}\n</monitoring_signals>"
 
 
 def build_queries(session: Session, user: User) -> list[tuple[str, SearchIntent]]:

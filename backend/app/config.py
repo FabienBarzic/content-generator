@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     # longue » (contrainte copyright de `09-stockage.md`, table
     # `monitoring_signals`).
     monitoring_summary_max_chars: int = 500
+    # Borne de longueur d'URL — constat mineur de l'audit de securite du
+    # jalon 6 : `sanitize_external_url` etait moins stricte que
+    # `sanitize_external_text` (pas de troncature).
+    monitoring_url_max_chars: int = 2048
 
     # --- Quota de declenchement manuel de run ---
     # `11-backend-api.md#runs-orchestration` impose un quota « par utilisateur
@@ -100,6 +104,31 @@ class Settings(BaseSettings):
     # abus de cout, le cycle nominal restant hebdomadaire.
     manual_run_quota: int = 3
     manual_run_quota_window_days: int = 7
+
+    # --- Calendrier editorial (`02-calendrier-editorial.md`) ---
+    # Seuil de reserve sous lequel de nouvelles propositions d'angle sont
+    # generees (#mecanique-de-selection-par-run, exemple donne par la spec).
+    editorial_topics_min_reserve: int = 2
+    editorial_topics_proposals_min: int = 1
+    editorial_topics_proposals_max: int = 3
+    # Fenetre pendant laquelle un sujet recemment selectionne recoit un poids
+    # effectif reduit ("penalite temporaire", #mecanique-de-selection-par-run) ;
+    # au-dela, son poids configure s'applique de nouveau sans restriction.
+    # Trois semaines : au-dela d'un mois de cycle hebdomadaire, un sujet a
+    # poids eleve ne devrait plus etre penalise pour un usage ancien.
+    editorial_topic_cooldown_days: int = 21
+    editorial_topic_recency_penalty: float = 0.1
+    # Appel LLM "leger" de proposition d'angle
+    # (#mecanique-de-selection-par-run) : pas de `prompt_versions` dedie
+    # (seuls `article_generation` et `social_repurposing` sont semes, cf.
+    # `03-generation-article.md#creation-de-la-premiere-version-v1`).
+    editorial_topic_proposal_max_tokens: int = 512
+
+    # --- Generation d'article (`03-generation-article.md`) ---
+    article_generation_max_tokens: int = 4096
+
+    # --- Declinaison sociale (`04-declinaison-sociale.md`) ---
+    social_post_max_tokens: int = 1024
 
     @property
     def cookies_require_https(self) -> bool:
