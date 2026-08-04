@@ -91,19 +91,82 @@ class TestGenerateSocialPosts:
         assert "Twitter" not in linkedin_call
         assert "LinkedIn" not in twitter_call
 
+    def test_article_body_is_delimited_in_the_user_message(
+        self, db_session: Session
+    ) -> None:
+        """Constat d'un audit de securite du jalon 6 : l'article n'etait pas
+        delimite alors qu'il s'agit de sortie LLM en amont — voir le
+        changelog de `prompts/social_repurposing/v1.md`.
+        """
+        user, run, article = _setup(db_session)
+        client = RecordingLLMClient(user_id=user.id, completions=[_completion("post")])
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        social_repurposing.generate_social_post(
+            db_session, user, run, article, SocialPlatform.LINKEDIN, provider=provider
+        )
+
+        user_message = client.calls[0][0][1].content
+        assert f"<article>\n{article.body_markdown}\n</article>" in user_message
+
     def test_rejects_an_article_belonging_to_another_user(
         self, db_session: Session
     ) -> None:
-        _user, run, article = _setup(db_session)
+        user, run, _article = _setup(db_session)
+        other_user = factories.make_user(db_session)
+        # Sans `prompt_version` explicite, `make_article` en cree une propre,
+        # inactive par defaut : ne collisionne pas avec celle, active, deja
+        # semee par `_setup`.
+        other_article = factories.make_article(db_session, user=other_user)
+        db_session.commit()
+        client = RecordingLLMClient(user_id=user.id)
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        with pytest.raises(ValueError, match="Article d'un autre utilisateur"):
+            social_repurposing.generate_social_post(
+                db_session,
+                user,
+                run,
+                other_article,
+                SocialPlatform.LINKEDIN,
+                provider=provider,
+            )
+
+        assert client.calls == []
+
+    def test_rejects_a_run_belonging_to_another_user(self, db_session: Session) -> None:
+        user, _run, article = _setup(db_session)
+        other_user = factories.make_user(db_session)
+        other_run = factories.make_run(db_session, user=other_user)
+        db_session.commit()
+        client = RecordingLLMClient(user_id=user.id)
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        with pytest.raises(ValueError, match="Run d'un autre utilisateur"):
+            social_repurposing.generate_social_post(
+                db_session,
+                user,
+                other_run,
+                article,
+                SocialPlatform.LINKEDIN,
+                provider=provider,
+            )
+
+        assert client.calls == []
+
+    def test_rejects_a_client_resolved_for_another_user(
+        self, db_session: Session
+    ) -> None:
+        user, run, article = _setup(db_session)
         other_user = factories.make_user(db_session)
         db_session.commit()
         client = RecordingLLMClient(user_id=other_user.id)
         provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
 
-        with pytest.raises(ValueError, match="autre utilisateur"):
+        with pytest.raises(ValueError, match="Client LLM"):
             social_repurposing.generate_social_post(
                 db_session,
-                other_user,
+                user,
                 run,
                 article,
                 SocialPlatform.LINKEDIN,

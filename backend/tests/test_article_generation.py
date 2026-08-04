@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ArticleSource, LLMProvider
+from app.models import ArticleSource, Component, LLMProvider
 from app.services import article_generation, prompts
 from app.services.llm import LLMCompletion
 from app.services.llm_doubles import RecordingLLMClient
@@ -46,6 +46,55 @@ def _setup(db_session: Session):
     )
     db_session.commit()
     return user, run, topic, signal
+
+
+class TestPromptAssembly:
+    """Verifie que le contenu externe reste strictement delimite.
+
+    Constat d'un audit de securite du jalon 6 : aucun test n'inspectait
+    reellement le message assemble pour le confirmer
+    (`16-securite-transverse.md#synthese-des-risques-et-mitigations`).
+    """
+
+    def test_system_message_is_the_prompt_version_content_unchanged(
+        self, db_session: Session
+    ) -> None:
+        user, run, topic, signal = _setup(db_session)
+        client = RecordingLLMClient(
+            user_id=user.id, completions=[_completion("Titre : T\n\nC")]
+        )
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+        active_prompt = prompts.get_active_prompt_version(
+            db_session, Component.ARTICLE_GENERATION
+        )
+
+        article_generation.generate_article(
+            db_session, user, run, topic, [signal], provider=provider
+        )
+
+        system_message = client.calls[0][0][0]
+        assert system_message.content == active_prompt.content
+
+    def test_angle_and_signals_are_delimited_in_the_user_message(
+        self, db_session: Session
+    ) -> None:
+        user, run, topic, signal = _setup(db_session)
+        client = RecordingLLMClient(
+            user_id=user.id, completions=[_completion("Titre : T\n\nC")]
+        )
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        article_generation.generate_article(
+            db_session, user, run, topic, [signal], provider=provider
+        )
+
+        user_message = client.calls[0][0][1].content
+        assert f"<angle>{topic.angle_label}</angle>" in user_message
+        assert "<monitoring_signals>" in user_message
+        assert f"[{signal.url}]" in user_message
+        assert user_message.index("<angle>") < user_message.index(
+            "<monitoring_signals>"
+        )
 
 
 class TestGenerateArticle:
@@ -183,6 +232,37 @@ class TestGenerateArticle:
         with pytest.raises(ValueError, match="autre utilisateur"):
             article_generation.generate_article(
                 db_session, user, run, topic, [foreign_signal], provider=provider
+            )
+
+        assert client.calls == []
+
+    def test_rejects_a_run_belonging_to_another_user(self, db_session: Session) -> None:
+        user, _run, topic, signal = _setup(db_session)
+        other_user = factories.make_user(db_session)
+        other_run = factories.make_run(db_session, user=other_user)
+        db_session.commit()
+        client = RecordingLLMClient(user_id=user.id)
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        with pytest.raises(ValueError, match="Run d'un autre utilisateur"):
+            article_generation.generate_article(
+                db_session, user, other_run, topic, [signal], provider=provider
+            )
+
+        assert client.calls == []
+
+    def test_rejects_a_client_resolved_for_another_user(
+        self, db_session: Session
+    ) -> None:
+        user, run, topic, signal = _setup(db_session)
+        other_user = factories.make_user(db_session)
+        db_session.commit()
+        client = RecordingLLMClient(user_id=other_user.id)
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        with pytest.raises(ValueError, match="Client LLM"):
+            article_generation.generate_article(
+                db_session, user, run, topic, [signal], provider=provider
             )
 
         assert client.calls == []

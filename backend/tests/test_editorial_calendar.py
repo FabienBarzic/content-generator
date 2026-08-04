@@ -46,7 +46,7 @@ class TestSelectionWithSufficientReserve:
         calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[],
             provider=provider,
             now=_NOW,
@@ -66,7 +66,7 @@ class TestSelectionWithSufficientReserve:
         selected = calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[],
             provider=_provider(user.id),
             now=_NOW,
@@ -86,7 +86,7 @@ class TestSelectionWithSufficientReserve:
         selected = calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[],
             provider=_provider(user.id),
             now=_NOW,
@@ -113,7 +113,7 @@ class TestSelectionWithSufficientReserve:
         selected = calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[],
             provider=_provider(user.id),
             now=_NOW,
@@ -139,7 +139,7 @@ class TestSelectionWithSufficientReserve:
         selected = calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[],
             provider=_provider(user.id),
             now=_NOW,
@@ -163,7 +163,7 @@ class TestSelectionWithSufficientReserve:
         selected = calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[],
             provider=_provider(user.id),
             now=_NOW,
@@ -195,7 +195,7 @@ class TestProposalWhenReserveIsInsufficient:
         selected = calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[signal],
             provider=provider,
             now=_NOW,
@@ -237,7 +237,7 @@ class TestProposalWhenReserveIsInsufficient:
         calendar.select_topic(
             db_session,
             user,
-            run_id=run.id,
+            run=run,
             monitoring_signals=[signal],
             provider=provider,
             now=_NOW,
@@ -257,7 +257,7 @@ class TestProposalWhenReserveIsInsufficient:
             calendar.select_topic(
                 db_session,
                 user,
-                run_id=run.id,
+                run=run,
                 monitoring_signals=[],
                 provider=_provider(user.id),
                 now=_NOW,
@@ -280,7 +280,89 @@ class TestProposalWhenReserveIsInsufficient:
             calendar.propose_new_topics(
                 db_session,
                 user,
-                run_id=run.id,
+                run=run,
                 monitoring_signals=[foreign_signal],
                 provider=_provider(user.id),
             )
+
+    def test_propose_new_topics_rejects_a_run_from_another_user(
+        self, db_session: Session
+    ) -> None:
+        user = factories.make_user(db_session)
+        other_user = factories.make_user(db_session)
+        other_run = factories.make_run(db_session, user=other_user)
+        db_session.commit()
+        signal = factories.make_monitoring_signal(db_session, user=user, run=other_run)
+        db_session.commit()
+
+        with pytest.raises(ValueError, match="Run d'un autre utilisateur"):
+            calendar.propose_new_topics(
+                db_session,
+                user,
+                run=other_run,
+                monitoring_signals=[signal],
+                provider=_provider(user.id),
+            )
+
+    def test_propose_new_topics_rejects_a_client_resolved_for_another_user(
+        self, db_session: Session
+    ) -> None:
+        user = factories.make_user(db_session)
+        other_user = factories.make_user(db_session)
+        run = factories.make_run(db_session, user=user)
+        db_session.commit()
+        signal = factories.make_monitoring_signal(db_session, user=user, run=run)
+        db_session.commit()
+
+        with pytest.raises(ValueError, match="Client LLM"):
+            calendar.propose_new_topics(
+                db_session,
+                user,
+                run=run,
+                monitoring_signals=[signal],
+                provider=_provider(other_user.id),
+            )
+
+
+class TestPromptAssembly:
+    """Verifie que le contenu externe reste strictement delimite.
+
+    Constat d'un audit de securite du jalon 6 : aucun test n'inspectait
+    reellement le message assemble pour le confirmer
+    (`16-securite-transverse.md#synthese-des-risques-et-mitigations`).
+    """
+
+    def test_signals_are_delimited_in_the_proposal_message(
+        self, db_session: Session
+    ) -> None:
+        user = factories.make_user(db_session)
+        run = factories.make_run(db_session, user=user)
+        signal = factories.make_monitoring_signal(db_session, user=user, run=run)
+        db_session.commit()
+        client = RecordingLLMClient(
+            user_id=user.id,
+            completions=[
+                LLMCompletion(
+                    content="- Angle un",
+                    input_tokens=10,
+                    output_tokens=10,
+                    model_name="claude-opus-5",
+                    provider=LLMProvider.ANTHROPIC,
+                )
+            ],
+        )
+        provider = ResolvedLLMProvider(client=client, model_name="claude-opus-5")
+
+        calendar.select_topic(
+            db_session,
+            user,
+            run=run,
+            monitoring_signals=[signal],
+            provider=provider,
+            now=_NOW,
+        )
+
+        system_message, user_message = client.calls[0][0]
+        assert system_message.content == calendar._PROPOSAL_SYSTEM_PROMPT
+        assert "<monitoring_signals>" in user_message.content
+        assert f"[{signal.url}]" in user_message.content

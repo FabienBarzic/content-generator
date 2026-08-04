@@ -38,9 +38,13 @@ _PLATFORM_LABELS = {
 def _build_messages(
     prompt_content: str, article: Article, platform: SocialPlatform
 ) -> list[LLMMessage]:
+    # L'article delimite : c'est de la sortie LLM potentiellement influencee
+    # par du contenu externe en amont (constat mineur d'un audit de securite
+    # du jalon 6) — meme convention que `<angle>`/`<monitoring_signals>` dans
+    # le prompt de generation d'article.
     user_content = (
         f"Plateforme ciblee pour cet appel : {_PLATFORM_LABELS[platform]}\n\n"
-        f"Article :\n{article.body_markdown}"
+        f"<article>\n{article.body_markdown}\n</article>"
     )
     return [
         LLMMessage(role=MessageRole.SYSTEM, content=prompt_content),
@@ -59,12 +63,17 @@ def generate_social_post(
 ) -> SocialPost:
     """Genere le post d'une plateforme — un appel LLM par plateforme.
 
-    Isolation : `article` doit appartenir a `user.id`. `social_posts` ne
-    porte pas de `user_id` propre — son isolation passe entierement par
-    `article_id` -> `articles.user_id`
-    (`app/models/generation.py`, docstring de module) ; cette verification
-    est donc le seul point qui l'assure explicitement a l'ecriture.
+    Isolation : `article`, `run` et le `provider` doivent tous appartenir a
+    `user.id`. `social_posts` ne porte pas de `user_id` propre — son
+    isolation passe entierement par `article_id` -> `articles.user_id`
+    (`app/models/generation.py`, docstring de module). Un audit de securite
+    du jalon 6 a signale que `run` et `provider.client` n'etaient pas
+    verifies, a la difference de `article`.
     """
+    if run.user_id != user.id:
+        raise ValueError("Run d'un autre utilisateur.")
+    if provider.client.user_id != user.id:
+        raise ValueError("Client LLM resolu pour un autre utilisateur.")
     if article.user_id != user.id:
         raise ValueError("Article d'un autre utilisateur.")
 

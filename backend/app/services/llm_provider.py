@@ -25,7 +25,7 @@ from app.models import CredentialReference, LLMProvider, User, UserLLMConfig
 from app.services import credentials
 from app.services.llm import LLMClient
 from app.services.llm_anthropic import AnthropicLLMClient
-from app.services.secrets import SecretStore
+from app.services.secrets import SecretNotFoundError, SecretStore
 
 
 class LLMProviderUnavailableError(RuntimeError):
@@ -72,7 +72,20 @@ def resolve_llm_provider(
         )
 
     reference = session.get(CredentialReference, config.credential_reference_id)
-    if reference is None or reference.status != credentials.STATUS_VALID:
+    # Verifications completes de la reference, pas seulement son statut : un
+    # audit de securite du jalon 6 a signale que le contournement assume de
+    # `credentials.resolve_secret` (docstring ci-dessus) perdait au passage
+    # les deux controles que cette fonction porte — `user_id` et `purpose`.
+    # Aucun chemin ne les viole aujourd'hui (`credential_reference_id` est
+    # toujours ecrit cote serveur pour ce meme utilisateur et ce meme
+    # fournisseur), mais l'invariant doit rester garde ici, pas seulement
+    # suppose.
+    if (
+        reference is None
+        or reference.user_id != user.id
+        or reference.purpose != credentials.llm_purpose(provider)
+        or reference.status != credentials.STATUS_VALID
+    ):
         raise LLMProviderUnavailableError(
             f"Le credential du fournisseur {provider.value} n'est pas valide."
         )
@@ -87,6 +100,18 @@ def resolve_llm_provider(
             "derriere l'interface LLM."
         )
 
-    api_key = secret_store.read(reference.secret_manager_ref)
+    try:
+        api_key = secret_store.read(reference.secret_manager_ref)
+    except SecretNotFoundError as exc:
+        # Peut survenir si une revocation a supprime le secret sans encore
+        # avoir marque la reference `revoked` (`credentials.py`,
+        # `revoke_credential` : les deux ecritures ne sont pas atomiques).
+        # Constat mineur d'un audit de securite du jalon 6 : ce module promet
+        # un echec explicite du run, pas une exception non normalisee.
+        raise LLMProviderUnavailableError(
+            f"Le credential du fournisseur {provider.value} est introuvable "
+            "dans le magasin de secrets."
+        ) from exc
+
     client = AnthropicLLMClient(api_key=api_key, user_id=user.id)
     return ResolvedLLMProvider(client=client, model_name=config.model_name)

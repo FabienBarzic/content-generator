@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     # longue » (contrainte copyright de `09-stockage.md`, table
     # `monitoring_signals`).
     monitoring_summary_max_chars: int = 500
+    # Borne de longueur d'URL — constat mineur de l'audit de securite du
+    # jalon 6 : `sanitize_external_url` etait moins stricte que
+    # `sanitize_external_text` (pas de troncature).
+    monitoring_url_max_chars: int = 2048
 
     # --- Quota de declenchement manuel de run ---
     # `11-backend-api.md#runs-orchestration` impose un quota « par utilisateur

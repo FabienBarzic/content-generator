@@ -26,6 +26,7 @@ from app.models import (
 from app.services import llm_calls, prompts
 from app.services.llm import GenerationParams, LLMMessage, MessageRole
 from app.services.llm_provider import ResolvedLLMProvider
+from app.services.monitoring import format_signals_for_prompt
 
 _TITLE_PREFIX = "Titre :"
 _SOURCES_PREFIX = "Sources citées :"
@@ -38,17 +39,12 @@ class ArticleParsingError(RuntimeError):
     Distincte d'un echec d'appel : l'appel a reussi (tokens consommes, cout
     engage, deja journalise dans `llm_calls` avec `status = success` au
     moment ou cette exception est levee) — c'est le contenu produit qui ne
-    peut pas etre exploite tel quel.
+    peut pas etre exploite tel quel. Consequence : `llm_calls.target_id`
+    reste alors orphelin (aucune ligne `articles` ne sera jamais creee avec
+    cet id) — sans consequence d'integrite (`target_id` n'est pas contraint
+    par une FK SQL), mais tout calcul de cout par contenu doit tolerer une
+    jointure vide sur ce cas.
     """
-
-
-def _format_signals(signals: list[MonitoringSignal]) -> str:
-    lines = "\n".join(
-        f"- [{signal.url}] {signal.title}"
-        + (f" — {signal.summary}" if signal.summary else "")
-        for signal in signals
-    )
-    return f"<monitoring_signals>\n{lines}\n</monitoring_signals>"
 
 
 def _build_messages(
@@ -56,7 +52,12 @@ def _build_messages(
     topic: EditorialTopic,
     signals: list[MonitoringSignal],
 ) -> list[LLMMessage]:
-    user_content = f"Angle : {topic.angle_label}\n\n{_format_signals(signals)}"
+    # L'angle est delimite au meme titre que les signaux : un audit de
+    # securite du jalon 6 a signale qu'un angle propose par LLM (donc
+    # indirectement issu de signaux non fiables, cf. `editorial_calendar.py`)
+    # traversait jusqu'ici en texte libre, hors de tout bloc delimite.
+    signals_block = format_signals_for_prompt(signals)
+    user_content = f"<angle>{topic.angle_label}</angle>\n\n{signals_block}"
     return [
         LLMMessage(role=MessageRole.SYSTEM, content=prompt_version.content),
         LLMMessage(role=MessageRole.USER, content=user_content),
@@ -118,12 +119,19 @@ def generate_article(
 ) -> Article:
     """Redige l'article et trace ses sources effectivement citees.
 
-    Isolation : `topic` et chaque signal doivent appartenir a `user.id`,
-    verifie explicitement en defense en profondeur
+    Isolation : `topic`, chaque signal, `run` et le `provider` doivent tous
+    appartenir a `user.id`, verifie explicitement en defense en profondeur
     (`16-securite-transverse.md#synthese-des-risques-et-mitigations`) — le
     contexte assemble pour un run ne doit contenir que des donnees de ce
-    `user_id`, sans exception (`03-generation-article.md#principes`).
+    `user_id`, sans exception (`03-generation-article.md#principes`). Un
+    audit de securite du jalon 6 a signale que `run` et `provider.client`
+    (donc la cle API effectivement facturee) n'etaient pas verifies, a la
+    difference des objets porteurs de contenu.
     """
+    if run.user_id != user.id:
+        raise ValueError("Run d'un autre utilisateur.")
+    if provider.client.user_id != user.id:
+        raise ValueError("Client LLM resolu pour un autre utilisateur.")
     if topic.user_id != user.id:
         raise ValueError("Angle editorial d'un autre utilisateur.")
     for signal in monitoring_signals:
@@ -170,8 +178,12 @@ def generate_article(
     # exacts d'URL, dans la liste **deja scopee au tenant** recue en
     # parametre — jamais une requete large qui pourrait, sur une URL
     # coincidente, referencer le signal d'un autre utilisateur).
+    # `dict.fromkeys` deduplique en conservant l'ordre : une URL citee deux
+    # fois violerait sinon la cle primaire (article_id, monitoring_signal_id)
+    # d'`ArticleSource` au flush, apres un appel deja facture (constat de
+    # l'audit de securite du jalon 6).
     signals_by_url = {signal.url: signal for signal in monitoring_signals}
-    for url in cited_urls:
+    for url in dict.fromkeys(cited_urls):
         cited_signal = signals_by_url.get(url)
         if cited_signal is not None:
             session.add(

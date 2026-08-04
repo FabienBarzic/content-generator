@@ -87,6 +87,51 @@ seulement une confiance dans le fait que l'appelant a bien scopé sa requête en
 amont (`03-generation-article.md#principes` : « le contexte assemblé pour un
 run ne doit contenir que des données du `user_id` de ce run, sans exception »).
 
+**Audit de sécurité (`security-auditor`, obligatoire — assemblage de prompt
+sur les trois composants) : 0 critique, 3 importants, 9 mineurs. Les trois
+importants partageaient une même lacune de méthode — les objets *contenu*
+(angle, signaux, article) étaient vérifiés, les deux objets porteurs d'une
+*identité* de tenant sans porter de contenu (`Run`, client LLM) ne
+l'étaient pas — corrigés dans la même branche avant de considérer le jalon
+terminé** :
+
+1. **Angle proposé par LLM réinjecté sans assainissement ni délimitation.**
+   `angle_label` provenant d'une proposition automatique (donc indirectement
+   issue de `monitoring_signals` non fiables) traversait jusqu'à devenir un
+   `EditorialTopic` persistant, puis réinjecté en texte libre — hors de tout
+   bloc délimité — dans le prompt de génération d'article. Corrigé aux deux
+   points : assainissement (`monitoring.sanitize_external_text`, même
+   traitement qu'un signal de veille) à la création dans
+   `editorial_calendar.propose_new_topics`, et délimitation
+   (`<angle>...</angle>`) à l'usage dans `article_generation._build_messages`
+   — un angle saisi manuellement par l'utilisateur via l'API n'a pas besoin
+   du premier traitement (donnée de confiance, pas externe), mais bénéficie
+   du second par cohérence structurelle.
+2. **`run.user_id` jamais confronté à `user.id`.** Un `Run` mal propagé par
+   la future orchestration aurait pu faire produire un article et journaliser
+   des `llm_calls` sous le couple `(user_id, run_id)` de deux tenants
+   différents. Corrigé en ajoutant la vérification dans les trois services, et
+   en faisant porter le `run` en objet (plus une simple `run_id`) jusque dans
+   `editorial_calendar.py`, pour permettre le contrôle sans requête
+   supplémentaire.
+3. **Le client LLM (donc la clé API et l'imputation du coût) jamais confronté
+   à `user.id`.** Un `ResolvedLLMProvider` mal propagé aurait fait générer le
+   contenu d'un tenant avec la clé API d'un autre, coût compris. Corrigé par
+   la même vérification systématique (`provider.client.user_id == user.id`),
+   avant tout assemblage de prompt.
+
+Corrections mineures notables : les URLs citées par le modèle sont
+dédupliquées avant la création des `article_sources` (une répétition aurait
+violé la clé primaire, après un appel déjà facturé) ; `sanitize_external_url`
+aligné sur sa jumelle textuelle (espaces internes écrasés, longueur bornée,
+schéma restreint à `http(s)`) ; `_format_signals`, dupliqué à l'identique
+entre deux modules alors qu'il porte la mitigation la plus sensible du jalon,
+centralisé dans `monitoring.format_signals_for_prompt` ; le corps d'article
+délimité (`<article>...</article>`) dans le prompt de déclinaison sociale par
+la même cohérence ; et des tests dédiés qui inspectent désormais réellement
+les messages `system`/`user` assemblés, plutôt que de faire confiance à la
+lecture du code.
+
 ### 2026-08-02 — Jalon 5 : interface LLM, tarification et versionnement des prompts
 
 **Déclencheur** : implémentation de
