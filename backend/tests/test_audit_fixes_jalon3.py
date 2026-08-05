@@ -287,8 +287,13 @@ class TestPlaceholderRoutesAllRequireAuthentication:
         for path, operations in paths.items():
             if path.startswith(public_prefixes):
                 continue
-            if "/credentials/oauth/" in path:
-                continue  # callback authentifie par le `state`, pas par cookie
+            if path.endswith("/callback") and "/credentials/oauth/" in path:
+                # Callback authentifie par le `state`, pas par cookie — mais
+                # `POST /credentials/oauth/{platform}/start`, qui partage le
+                # meme prefixe, est bien protege et doit rester couvert (audit
+                # de securite, jalon 8 : l'exemption precedente l'excluait
+                # aussi par erreur).
+                continue
             for method in operations:
                 concrete = path.replace("{", "").replace("}", "")
                 response = client.request(method.upper(), concrete)

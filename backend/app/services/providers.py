@@ -64,10 +64,17 @@ class OAuthClient(Protocol):
         access token de courte duree de vie (Twitter/X) ne doit pas forcer une
         reconnexion complete a chaque publication
         (`06-publication-api.md#gestion-des-erreurs-et-retry`,
-        `app/services/publication.py`). Leve une exception si le refresh token
-        lui-meme est expire ou revoque cote plateforme — c'est ce cas-la, et
-        uniquement celui-la, que `#gestion-des-erreurs-et-retry` §7 destine au
-        statut `expired`.
+        `app/services/credentials.py:call_platform_with_refresh`).
+
+        **Contrat d'exception** (audit de securite, jalon 8) : si le refresh
+        token lui-meme est rejete par la plateforme, lever
+        `app.services.credentials.PlatformAuthenticationError` — c'est ce cas-la,
+        et uniquement celui-la, que `#gestion-des-erreurs-et-retry` §7 destine
+        au statut `expired`. Toute autre exception (reseau, timeout, 5xx) doit
+        se propager telle quelle : `call_platform_with_refresh` ne l'interprete
+        pas comme un rejet et n'expire pas le credential dessus — un
+        `except Exception` non discriminant a cet endroit a ete l'objet d'un
+        constat d'audit precedent (confondre panne transitoire et rejet reel).
         """
         ...
 
@@ -102,6 +109,12 @@ class StubOAuthClient:
     """
 
     revoked: list[tuple[SocialPlatform, OAuthTokens]] = field(default_factory=list)
+    # Permet aux tests de simuler un echec de `refresh` — qu'il s'agisse d'un
+    # vrai rejet (`credentials.PlatformAuthenticationError`, construite par
+    # l'appelant pour eviter un import circulaire de ce module vers
+    # `credentials.py`) ou d'une panne transitoire (n'importe quelle autre
+    # exception) — sans coder en dur un type d'exception ici.
+    refresh_error: Exception | None = None
 
     def authorization_url(
         self, platform: SocialPlatform, *, state: str, redirect_uri: str
@@ -120,6 +133,8 @@ class StubOAuthClient:
         )
 
     def refresh(self, platform: SocialPlatform, tokens: OAuthTokens) -> OAuthTokens:
+        if self.refresh_error is not None:
+            raise self.refresh_error
         if tokens.refresh_token is None:
             raise ValueError("Aucun refresh token a echanger.")
         return OAuthTokens(
