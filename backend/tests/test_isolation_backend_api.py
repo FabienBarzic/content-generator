@@ -22,6 +22,7 @@ from app.models import (
     ContentStatus,
     Correction,
     CorrectionType,
+    Metric,
     Publication,
     Review,
     User,
@@ -313,3 +314,64 @@ class TestArticlesAndSocialPostsIsolation:
         # Contre-epreuve : la publication existe bien, seule sa visibilite est
         # bloquee — sinon ce test passerait meme si l'endpoint etait cassé.
         assert db_session.get(Publication, publication.id) is not None
+
+    def test_another_users_social_post_metrics_return_404(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        """`metrics` s'isole par une jointure a trois niveaux (`publications`
+        -> `social_posts` -> `articles`) — la plus longue du schema, cf.
+        `app/models/review.py` (docstring de module).
+        """
+        bob = factories.make_user(db_session)
+        article = factories.make_article(
+            db_session, user=bob, status=ContentStatus.APPROVED
+        )
+        post = factories.make_social_post(
+            db_session, article=article, status=ContentStatus.APPROVED
+        )
+        publication = factories.make_publication(
+            db_session, social_post=post, status="published", external_post_id="ext-1"
+        )
+        metric = factories.make_metric(db_session, publication=publication)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.get(f"/social-posts/{post.id}/metrics")
+
+        assert response.status_code == 404
+        assert db_session.get(Metric, metric.id) is not None
+
+    def test_metrics_summary_excludes_another_users_metrics(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article = factories.make_article(
+            db_session, user=bob, status=ContentStatus.APPROVED
+        )
+        post = factories.make_social_post(
+            db_session, article=article, status=ContentStatus.APPROVED
+        )
+        publication = factories.make_publication(
+            db_session, social_post=post, status="published", external_post_id="ext-1"
+        )
+        factories.make_metric(db_session, publication=publication, impressions=12345)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.get("/metrics/summary")
+
+        assert response.status_code == 200
+        assert response.json()["impressions"] == 0
+
+    def test_llm_usage_summary_excludes_another_users_calls(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        factories.make_llm_call(db_session, user=bob, total_tokens=9999)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.get("/llm-usage/summary")
+
+        assert response.status_code == 200
+        assert response.json()["total_tokens"] == 0

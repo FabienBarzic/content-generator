@@ -264,21 +264,13 @@ class TestRuns:
         assert client.post("/runs/trigger").status_code == 202
 
 
-class TestPlaceholderContract:
-    """Le contrat OpenAPI doit etre complet des maintenant.
+class TestApiContractCompleteness:
+    """Le contrat OpenAPI doit couvrir tous les endpoints specifies.
 
     Le frontend genere ses types depuis ce schema
-    (`17-pratiques-ingenierie.md#dry`) : declarer les routes des ce jalon evite
-    qu'un jalon ulterieur ne casse le contrat cote frontend.
+    (`17-pratiques-ingenierie.md#dry`) — un endpoint absent du contrat casse
+    la generation de types cote frontend des qu'il devient necessaire.
     """
-
-    def test_not_yet_implemented_routes_answer_501(self, client: TestClient) -> None:
-        signup_and_login(client, ALICE)
-
-        response = client.get("/metrics/summary")
-
-        assert response.status_code == 501
-        assert response.json()["error_code"] == "not_implemented"
 
     def test_the_openapi_schema_covers_every_specified_endpoint(
         self, client: TestClient

@@ -14,14 +14,17 @@ from __future__ import annotations
 
 import itertools
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
 from app.models import (
     Article,
     AuthSession,
+    Component,
     CredentialReference,
     EditorialTopic,
+    LLMCall,
     LLMProvider,
     Metric,
     MonitoringSignal,
@@ -254,6 +257,26 @@ def make_metric(
     session.add(metric)
     session.flush()
     return metric
+
+
+def make_llm_call(
+    session: Session, *, user: User | None = None, **overrides: object
+) -> LLMCall:
+    user = user or make_user(session)
+    defaults = {
+        "user_id": user.id,
+        "component": Component.ARTICLE_GENERATION.value,
+        "provider": LLMProvider.ANTHROPIC,
+        "model_name": "claude-sonnet-5",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "total_tokens": 150,
+        "cost_estimate": Decimal("0.001"),
+    }
+    call = LLMCall(**{**defaults, **overrides})
+    session.add(call)
+    session.flush()
+    return call
 
 
 def make_review(

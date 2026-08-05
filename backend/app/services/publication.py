@@ -15,15 +15,18 @@ que `app/services/article_generation.py` pour la generation.
 `publication` a `user`** (audit de securite, jalon 7) : sans routeur HTTP pour
 la garantir en amont, un futur appelant (l'orchestration) qui associerait un
 mauvais triplet publierait le contenu d'un tenant sur le compte d'un autre.
+
+La resolution du credential OAuth, son rafraichissement et son expiration sont
+delegues a `app/services/credentials.py` (`call_platform_with_refresh`) —
+logique partagee avec `app/services/metrics_collection.py`, qui appelle les
+memes plateformes au nom d'un utilisateur (jalon 8).
 """
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Protocol
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -31,15 +34,14 @@ from app.errors import ApiError
 from app.models import (
     Article,
     ContentStatus,
-    CredentialReference,
     Publication,
     PublicationStatus,
     SocialPlatform,
     SocialPost,
     User,
 )
-from app.services import audit, credentials
-from app.services.providers import OAuthClient, OAuthTokens
+from app.services import credentials
+from app.services.providers import OAuthClient
 from app.services.secrets import SecretStore
 
 # Borne de securite sur un message d'erreur persiste puis renvoye au client
@@ -52,24 +54,13 @@ class PublishError(RuntimeError):
     """Echec de publication, quelle qu'en soit la cause."""
 
 
-class AuthenticationError(PublishError):
+class AuthenticationError(PublishError, credentials.PlatformAuthenticationError):
     """Credential rejete par la plateforme (401/403) ou refresh token mort.
 
-    Distincte des autres echecs : jamais retentee automatiquement sans
-    rafraichissement prealable (`06-publication-api.md#gestion-des-erreurs-et-retry`),
-    le statut du credential est mis a jour en consequence.
-    """
-
-
-class CredentialUnavailableError(PublishError):
-    """Credential absent, non valide localement, ou illisible.
-
-    Distincte d'`AuthenticationError` : un audit de securite du jalon 7 a
-    signale qu'une panne ou une incoherence du magasin de secrets (secret
-    introuvable, JSON illisible) etait jusqu'ici traitee exactement comme un
-    vrai rejet de la plateforme, ce qui marquait le credential `expired` — et
-    ecrasait au passage un statut `revoked` choisi explicitement par
-    l'utilisateur — pour une cause qui n'a rien a voir avec la plateforme.
+    Herite aussi de `credentials.PlatformAuthenticationError` : c'est ce type
+    que `credentials.call_platform_with_refresh` reconnait pour declencher un
+    rafraichissement puis, en cas d'echec persistant, l'expiration du
+    credential (`06-publication-api.md#gestion-des-erreurs-et-retry`).
     """
 
 
@@ -92,9 +83,10 @@ class SocialPublisherClient(Protocol):
         Le message d'une `PublishError` levee ici ne doit **jamais** contenir
         `access_token` ni aucune autre valeur secrete : une fois tronque, il
         est persiste tel quel dans `publications.error_message` et renvoye au
-        client par `GET /social-posts/{id}/publication`. `attempt_publication`
-        neutralise defensivement `access_token` s'il apparait malgre tout dans
-        le message, mais un futur adaptateur reel ne doit pas s'y fier.
+        client par `GET /social-posts/{id}/publication`.
+        `credentials.call_platform_with_refresh` neutralise defensivement
+        `access_token` s'il apparait malgre tout dans le message, mais un
+        futur adaptateur reel ne doit pas s'y fier.
         """
         ...
 
@@ -139,119 +131,11 @@ def create_pending_publication(
     return new_publication
 
 
-def _sanitize_error_message(message: str, *, access_token: str) -> str:
-    """Neutralise un jeton qui aurait fuite dans un message d'erreur, borne la
-    longueur avant persistance/retour au client.
-    """
-    redacted = (
-        message.replace(access_token, "[jeton masque]") if access_token else message
-    )
-    return redacted[:_ERROR_MESSAGE_MAX_LENGTH]
-
-
 def _fail(session: Session, publication: Publication, message: str) -> Publication:
     publication.status = PublicationStatus.FAILED
     publication.error_message = message[:_ERROR_MESSAGE_MAX_LENGTH]
     session.flush()
     return publication
-
-
-def _resolve_credential(
-    session: Session, user: User, platform: SocialPlatform, *, secret_store: SecretStore
-) -> tuple[CredentialReference, OAuthTokens]:
-    reference = session.scalar(
-        select(CredentialReference).where(
-            CredentialReference.user_id == user.id,
-            CredentialReference.purpose == credentials.oauth_purpose(platform),
-        )
-    )
-    if reference is None or reference.status != credentials.STATUS_VALID:
-        raise CredentialUnavailableError(
-            f"Aucun credential valide pour {platform.value}."
-        )
-
-    try:
-        tokens = credentials.read_oauth_tokens(secret_store, reference)
-    except credentials.OAuthSecretUnreadableError as exc:
-        raise CredentialUnavailableError(
-            f"Credential {platform.value} illisible."
-        ) from exc
-
-    return reference, tokens
-
-
-def _expire_credential(
-    session: Session,
-    user: User,
-    reference: CredentialReference,
-    platform: SocialPlatform,
-) -> None:
-    """Marque le credential `expired` et journalise l'evenement.
-
-    N'ecrase jamais un statut deja non `valid` : un `revoked` reflete un choix
-    explicite de l'utilisateur, qu'un echec de publication ne doit pas
-    reecrire silencieusement (audit de securite, jalon 7).
-    """
-    if reference.status != credentials.STATUS_VALID:
-        return
-    reference.status = credentials.STATUS_EXPIRED
-    audit.record_event(
-        session,
-        audit.EVENT_CREDENTIAL_EXPIRED,
-        user_id=user.id,
-        metadata={"purpose": credentials.oauth_purpose(platform)},
-    )
-
-
-def _retry_after_refresh(
-    social_post: SocialPost,
-    reference: CredentialReference,
-    tokens: OAuthTokens,
-    *,
-    publisher: SocialPublisherClient,
-    secret_store: SecretStore,
-    oauth_client: OAuthClient,
-) -> str:
-    """Rafraichit le jeton puis retente une seule fois la publication.
-
-    `14-configuration-secrets.md#tokens-oauth-linkedin-twitter-x` §4.2.5 impose
-    de rafraichir un access token expire avant de considerer le credential
-    perdu ; `expired` (`#tokens-oauth-linkedin-twitter-x` §4.2.6, et
-    `06-publication-api.md#gestion-des-erreurs-et-retry` §7) est reserve au cas
-    ou le refresh token lui-meme est mort. Leve `AuthenticationError` dans ce
-    dernier cas, `PublishError` (deja assaini) si la nouvelle tentative echoue
-    pour une raison non liee a l'authentification.
-    """
-    if tokens.refresh_token is None:
-        raise AuthenticationError("Aucun refresh token disponible.")
-
-    try:
-        refreshed = oauth_client.refresh(social_post.platform, tokens)
-    except Exception as exc:
-        raise AuthenticationError("Refresh token rejete par la plateforme.") from exc
-
-    secret_store.write(
-        reference.secret_manager_ref,
-        json.dumps(
-            {
-                "access_token": refreshed.access_token,
-                "refresh_token": refreshed.refresh_token,
-            }
-        ),
-    )
-
-    try:
-        return publisher.publish(
-            social_post.platform,
-            content=social_post.content,
-            access_token=refreshed.access_token,
-        )
-    except AuthenticationError:
-        raise
-    except PublishError as exc:
-        raise PublishError(
-            _sanitize_error_message(str(exc), access_token=refreshed.access_token)
-        ) from exc
 
 
 def attempt_publication(
@@ -286,44 +170,47 @@ def attempt_publication(
     if social_post.status != ContentStatus.APPROVED:
         return _fail(session, publication, "Le post n'est plus approuve.")
 
-    try:
-        reference, tokens = _resolve_credential(
-            session, user, social_post.platform, secret_store=secret_store
-        )
-    except CredentialUnavailableError as exc:
-        return _fail(session, publication, str(exc))
-
-    try:
-        external_id = publisher.publish(
+    def _call_publisher(access_token: str) -> str:
+        return publisher.publish(
             social_post.platform,
             content=social_post.content,
-            access_token=tokens.access_token,
+            access_token=access_token,
         )
-    except AuthenticationError:
-        try:
-            external_id = _retry_after_refresh(
-                social_post,
-                reference,
-                tokens,
-                publisher=publisher,
-                secret_store=secret_store,
-                oauth_client=oauth_client,
-            )
-        except AuthenticationError:
-            _expire_credential(session, user, reference, social_post.platform)
-            return _fail(
-                session,
-                publication,
-                "Session expiree aupres de la plateforme, reconnexion requise.",
-            )
-        except PublishError as exc:
-            return _fail(session, publication, str(exc))
-    except PublishError as exc:
+
+    try:
+        external_id = credentials.call_platform_with_refresh(
+            session,
+            user,
+            social_post.platform,
+            secret_store=secret_store,
+            oauth_client=oauth_client,
+            call=_call_publisher,
+        )
+    except credentials.CredentialUnavailableError as exc:
+        return _fail(session, publication, str(exc))
+    except credentials.PlatformAuthenticationError:
+        # Catche aussi bien `AuthenticationError` (levee par `_call_publisher`)
+        # que le rejet direct de `call_platform_with_refresh` (aucun refresh
+        # token disponible, ou rafraichissement lui-meme rejete) : dans les
+        # deux cas, le credential est deja marque `expired` et journalise.
         return _fail(
             session,
             publication,
-            _sanitize_error_message(str(exc), access_token=tokens.access_token),
+            "Session expiree aupres de la plateforme, reconnexion requise.",
         )
+    except PublishError as exc:
+        # Deja assaini par `call_platform_with_refresh` avant remontee.
+        return _fail(session, publication, str(exc))
+    except Exception as exc:
+        # Echec transitoire non lie a l'authentification (ex. panne reseau
+        # pendant un rafraichissement de jeton) : `attempt_publication` ne
+        # doit jamais laisser une exception echapper sans conclure sur l'etat
+        # de `publication` — `credentials.call_platform_with_refresh` ne
+        # normalise plus ce cas en `PlatformAuthenticationError` (audit de
+        # securite jalon 8, pour ne plus confondre panne reseau et vrai rejet
+        # d'authentification), donc ce filet devient necessaire ici. Deja
+        # assaini de tout jeton par `call_platform_with_refresh`.
+        return _fail(session, publication, str(exc))
 
     publication.status = PublicationStatus.PUBLISHED
     publication.external_post_id = external_id

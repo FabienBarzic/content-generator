@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -41,6 +43,8 @@ PURPOSE_OAUTH_STATE = "oauth_state"
 STATUS_VALID = "valid"
 STATUS_EXPIRED = "expired"
 STATUS_REVOKED = "revoked"
+
+T = TypeVar("T")
 
 
 def llm_purpose(provider: LLMProvider) -> str:
@@ -310,6 +314,210 @@ def read_oauth_tokens(
         access_token=access_token,
         refresh_token=payload.get("refresh_token"),
     )
+
+
+class CredentialUnavailableError(RuntimeError):
+    """Credential absent, non valide localement, ou illisible.
+
+    Distincte de `PlatformAuthenticationError` : un audit de securite du
+    jalon 7 a signale qu'une panne ou une incoherence du magasin de secrets
+    (secret introuvable, JSON illisible) etait traitee comme un vrai rejet de
+    la plateforme, ce qui marquait le credential `expired` — et ecrasait au
+    passage un statut `revoked` choisi explicitement par l'utilisateur — pour
+    une cause qui n'a rien a voir avec la plateforme.
+    """
+
+
+class PlatformAuthenticationError(RuntimeError):
+    """Rejet d'authentification (401/403) par une plateforme externe, ou
+    refresh token mort.
+
+    Type partage entre toute integration qui appelle une plateforme sociale
+    au nom d'un utilisateur : publication (`app/services/publication.py`) et
+    mesure de performance (`app/services/metrics_collection.py`). Doit vivre
+    ici plutot que dans l'un de ces modules pour que `call_platform_with_refresh`
+    puisse le catcher sans dependre d'un module de plus haut niveau.
+    """
+
+
+def resolve_valid_oauth_credential(
+    session: Session,
+    user: User,
+    platform: SocialPlatform,
+    *,
+    secret_store: SecretStore,
+) -> tuple[CredentialReference, OAuthTokens]:
+    """Resout un credential OAuth `valid` et ses jetons dechiffres.
+
+    Verrouille la ligne (`FOR UPDATE`) jusqu'a la fin de la transaction
+    appelante : depuis le jalon 8, deux integrations independantes
+    (publication, mesure de performance) peuvent invoquer
+    `call_platform_with_refresh` pour le meme couple utilisateur/plateforme —
+    une collecte planifiee J+1 pendant qu'une publication est en cours, par
+    exemple. Sans ce verrou, les deux liraient le meme `refresh_token`, le
+    rafraichiraient chacune de son cote, et la seconde ecriture ecraserait la
+    premiere ; chez un fournisseur qui fait tourner le refresh token a chaque
+    usage, la premiere execution se retrouverait avec un jeton deja invalide
+    et expirerait un credential qui venait pourtant d'etre rafraichi avec
+    succes (audit de securite, jalon 8).
+
+    Leve `CredentialUnavailableError` si aucun credential valide n'existe ou
+    si le secret est illisible — jamais `PlatformAuthenticationError`, cette
+    derniere etant reservee a un vrai rejet emis par la plateforme.
+    """
+    reference = session.scalar(
+        select(CredentialReference)
+        .where(
+            CredentialReference.user_id == user.id,
+            CredentialReference.purpose == oauth_purpose(platform),
+        )
+        .with_for_update()
+    )
+    if reference is None or reference.status != STATUS_VALID:
+        raise CredentialUnavailableError(
+            f"Aucun credential valide pour {platform.value}."
+        )
+
+    try:
+        tokens = read_oauth_tokens(secret_store, reference)
+    except OAuthSecretUnreadableError as exc:
+        raise CredentialUnavailableError(
+            f"Credential {platform.value} illisible."
+        ) from exc
+
+    return reference, tokens
+
+
+def _expire_credential(
+    session: Session,
+    user: User,
+    reference: CredentialReference,
+    platform: SocialPlatform,
+) -> None:
+    """Marque le credential `expired`, journalise l'evenement, et committe.
+
+    N'ecrase jamais un statut deja non `valid` : un `revoked` reflete un choix
+    explicite de l'utilisateur, qu'un echec d'appel plateforme ne doit pas
+    reecrire silencieusement (audit de securite, jalon 7).
+
+    Commit explicite plutot qu'un simple `flush` (meme raisonnement que
+    `services/auth.py` et le reste de ce module, cf. `app/db.py:get_session`) :
+    `call_platform_with_refresh` est aussi invoquee par
+    `app/services/metrics_collection.py`, qui **propage l'exception** plutot
+    que de retourner un objet en erreur (`metrics` n'a pas de colonne de
+    statut a mettre a jour). Sans ce commit, un rollback declenche par
+    l'appelant sur cette exception effacerait a la fois le passage a
+    `expired` et son entree `audit_log` (audit de securite, jalon 8).
+    """
+    if reference.status != STATUS_VALID:
+        return
+    reference.status = STATUS_EXPIRED
+    audit.record_event(
+        session,
+        audit.EVENT_CREDENTIAL_EXPIRED,
+        user_id=user.id,
+        metadata={"purpose": oauth_purpose(platform)},
+    )
+    session.commit()
+
+
+def _redact_secret(message: str, secret: str) -> str:
+    """Neutralise une valeur secrete qui aurait fuite dans un message
+    d'erreur externe, avant qu'il ne soit journalise ou renvoye a l'appelant.
+    """
+    return message.replace(secret, "[jeton masque]") if secret else message
+
+
+def call_platform_with_refresh(
+    session: Session,
+    user: User,
+    platform: SocialPlatform,
+    *,
+    secret_store: SecretStore,
+    oauth_client: OAuthClient,
+    call: Callable[[str], T],
+) -> T:
+    """Resout un credential OAuth valide et execute `call(access_token)`.
+
+    Point de passage unique pour toute integration qui appelle une plateforme
+    sociale au nom d'un utilisateur — publication et mesure de performance.
+    Centralise la logique de rafraichissement/expiration qu'un audit de
+    securite (jalon 7) a signalee comme sensible : un 401/403 doit d'abord
+    declencher une tentative de rafraichissement, `expired` n'etant reserve
+    qu'au cas ou ce rafraichissement echoue lui-meme ou qu'aucun refresh
+    token n'est disponible
+    (`14-configuration-secrets.md#tokens-oauth-linkedin-twitter-x` §4.2.5-6).
+    Dupliquer cette logique dans chaque appelant risquerait de la faire
+    diverger avec le temps — un risque que l'audit a explicitement relie a la
+    securite du cycle de vie des credentials.
+
+    `call` doit lever `PlatformAuthenticationError` pour signaler un rejet
+    d'authentification, et peut lever toute autre exception pour un echec
+    d'une autre nature — celle-ci est propagee telle quelle (message assaini
+    de tout jeton, cf. `_redact_secret`), sans retry ni effet sur le
+    credential.
+
+    `oauth_client.refresh` doit lever `PlatformAuthenticationError` pour
+    signaler que le refresh token lui-meme est rejete par la plateforme —
+    toute autre exception (reseau, timeout, 5xx) est traitee comme transitoire
+    et propagee telle quelle, **sans** expirer le credential : un audit de
+    securite (jalon 8) a signale qu'un `except Exception` non discriminant a
+    cet endroit expirait un credential valide sur un simple alea reseau.
+
+    Leve `CredentialUnavailableError` si aucun credential valide n'est
+    resolvable. Leve `PlatformAuthenticationError` si l'authentification
+    echoue meme apres rafraichissement — le credential est alors deja marque
+    `expired` et journalise avant que l'exception ne remonte.
+    """
+    reference, initial_tokens = resolve_valid_oauth_credential(
+        session, user, platform, secret_store=secret_store
+    )
+
+    try:
+        return call(initial_tokens.access_token)
+    except PlatformAuthenticationError:
+        pass
+    except Exception as exc:
+        raise type(exc)(_redact_secret(str(exc), initial_tokens.access_token)) from exc
+
+    if initial_tokens.refresh_token is None:
+        _expire_credential(session, user, reference, platform)
+        raise PlatformAuthenticationError("Aucun refresh token disponible.")
+
+    try:
+        refreshed = oauth_client.refresh(platform, initial_tokens)
+    except PlatformAuthenticationError as exc:
+        _expire_credential(session, user, reference, platform)
+        raise PlatformAuthenticationError(
+            "Refresh token rejete par la plateforme."
+        ) from exc
+
+    # La reference retournee par `write` peut differer du nom passe en entree
+    # (ex. identifiant de version chez un magasin de secrets versionne) — ne
+    # pas la reutiliser desynchroniserait `secret_manager_ref` du secret
+    # reellement courant (audit de securite, jalon 8).
+    reference.secret_manager_ref = secret_store.write(
+        reference.secret_manager_ref,
+        json.dumps(
+            {
+                "access_token": refreshed.access_token,
+                # Certains fournisseurs ne renvoient pas de nouveau refresh
+                # token a chaque rafraichissement : ecrire `None` dans ce cas
+                # detruirait un jeton encore valide (audit de securite,
+                # jalon 8).
+                "refresh_token": refreshed.refresh_token
+                or initial_tokens.refresh_token,
+            }
+        ),
+    )
+
+    try:
+        return call(refreshed.access_token)
+    except PlatformAuthenticationError:
+        _expire_credential(session, user, reference, platform)
+        raise
+    except Exception as exc:
+        raise type(exc)(_redact_secret(str(exc), refreshed.access_token)) from exc
 
 
 def revoke_credential(

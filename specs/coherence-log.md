@@ -19,6 +19,119 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-05 — Jalon 8 : mesure de performance + post-mortem
+
+**Déclencheur** : implémentation de `07-mesure-performance.md` (le
+post-mortem, `08-post-mortem.md`, était déjà entièrement couvert par
+`GET /corrections`, livré au jalon 3 — rien à ajouter côté code, seule la
+lecture de la spec restait à faire pour confirmer qu'aucun écart ne
+s'était introduit depuis).
+
+**Formule d'`engagement_rate` documentée dans le code, pas dans les specs**
+(demande explicite de `07-mesure-performance.md#mecanique-de-collecte`, point 4,
+pour rester ajustable sans migration) : interactions totales (likes +
+commentaires + partages + clics, chaque champ absent compté comme zéro)
+divisées par les impressions ; `None` si les impressions sont absentes ou
+nulles — un taux calculé sur une base de zéro n'a pas de sens et fausserait
+les moyennes du dashboard. Voir `app/services/metrics_collection.py:compute_engagement_rate`.
+
+**Aucun adaptateur `EngagementMetricsClient` réel n'est branché**, même
+raisonnement et même formulation que la décision prise au jalon 7 pour
+`SocialPublisherClient` : aucune spec ne documente le format des API
+d'engagement LinkedIn/Twitter, le brancher sur une hypothèse non vérifiée
+reproduirait l'erreur déjà commise et corrigée au jalon 4. Seuls le
+`Protocol` et des doubles de test existent
+(`app/services/metrics_doubles.py`).
+
+**`collect_metrics` ne crée aucun enregistrement en cas d'échec, contrairement
+à `attempt_publication`.** `publications` porte `status`/`error_message`,
+conçus pour représenter une tentative ratée qu'on peut retenter en place ;
+`metrics` (`09-stockage.md` §5.17) n'a ni l'un ni l'autre — chaque ligne
+n'existe que pour représenter un relevé réussi. Un échec de collecte est donc
+simplement une exception propagée à l'appelant (l'orchestration retentera au
+prochain point de collecte planifié, J+1 ou J+7), pas un enregistrement à
+statut `failed`.
+
+**Résolution/rafraîchissement de credential OAuth extrait de
+`app/services/publication.py` vers `app/services/credentials.py`
+(`call_platform_with_refresh`), en même temps que ce jalon.** La collecte de
+métriques a besoin exactement de la même séquence que la publication
+(résoudre un credential `valid`, l'utiliser, rafraîchir sur un 401/403,
+expirer si le rafraîchissement échoue lui-même) — dupliquer cette logique
+entre les deux services aurait exposé au risque qu'un futur correctif de
+sécurité soit appliqué à l'un et oublié dans l'autre, le risque même que
+l'audit du jalon 7 venait de traiter (H-2, B-2). `publication.AuthenticationError`
+hérite maintenant aussi de `credentials.PlatformAuthenticationError` (type que
+le helper partagé reconnaît) pour rester le type que les appelants et les
+doubles de test continuent d'utiliser sans changement d'API.
+
+**`app/routers/placeholders.py` supprimé.** Les 11 sections de
+`11-backend-api.md#organisation-des-endpoints-par-domaine` sont maintenant
+toutes implémentées (auth, profil, credentials, calendrier éditorial, runs,
+articles, posts sociaux, revue, publication, mesure de performance,
+post-mortem) — plus aucune route ne renvoyait `501`. Le test
+`test_not_yet_implemented_routes_answer_501` (devenu sans objet) est retiré ;
+`test_the_openapi_schema_covers_every_specified_endpoint` reste et continue
+de vérifier la complétude du contrat.
+
+**Audit de sécurité (`security-auditor`, obligatoire — nouveau chemin de
+resolution/rafraichissement de credential partagé, nouveaux endpoints
+exposant des données utilisateur agrégées) : 0 critique, 3 importants, 5
+mineurs. Isolation multi-tenant et confidentialité des secrets jugées saines
+sur le refactor lui-même (gardes d'appartenance du jalon 7 intactes,
+agrégats correctement scopés) ; les trois importants portaient tous sur le
+cycle de vie du credential partagé, tous corrigés avant de considérer le
+jalon terminé :**
+
+1. **L'expiration d'un credential (et son entrée `audit_log`) ne survivait
+   pas au chemin d'erreur de `collect_metrics`.** `_expire_credential` ne
+   faisait qu'un `flush` ; `attempt_publication` s'en accommodait (elle
+   retourne toujours un objet, jamais une exception, donc l'appelant
+   committe normalement), mais `collect_metrics` **propage** l'exception par
+   conception (`metrics` n'a pas de colonne de statut) — un rollback déclenché
+   par l'appelant sur cette exception effaçait le passage à `expired` et
+   l'entrée d'audit. Corrigé : `_expire_credential` committe désormais
+   explicitement, même raisonnement que `services/auth.py` et le reste du
+   module (cf. `app/db.py:get_session`, qui documente cette règle).
+2. **Un `except Exception` non discriminant autour de `oauth_client.refresh`
+   traitait un aléa réseau exactement comme un refresh token mort**, et
+   expirait le credential sur une simple panne transitoire. Corrigé : seule
+   `PlatformAuthenticationError` (nouveau contrat explicite sur
+   `OAuthClient.refresh`, `app/services/providers.py`) déclenche l'expiration ;
+   toute autre exception se propage telle quelle, sans toucher au credential.
+   `attempt_publication` a du gagner un filet `except Exception` qu'elle
+   n'avait pas besoin d'avoir auparavant, pour continuer à toujours conclure
+   sur un état terminal de `Publication` plutôt que de laisser échapper cette
+   exception désormais non normalisée.
+3. **Aucune sérialisation entre deux appels concurrents au même credential.**
+   Le jalon 8 introduit le second consommateur de cette machinerie (publication
+   + mesure de performance, potentiellement concurrents sur le même couple
+   utilisateur/plateforme) ; sans verrou, les deux pouvaient rafraîchir le
+   même refresh token et la seconde écriture écrasait la première — expirant
+   un credential qui venait pourtant d'être rafraîchi avec succès. Corrigé :
+   `resolve_valid_oauth_credential` verrouille la ligne (`FOR UPDATE`)
+   jusqu'à la fin de la transaction.
+
+Constats mineurs, tous corrigés : jeton non neutralisé dans les exceptions
+du chemin métriques (la neutralisation vit désormais dans
+`call_platform_with_refresh` lui-même, seul endroit qui connaît le jeton à
+chaque étape — plus robuste que la dupliquer dans chaque appelant) ;
+référence de secret retournée par `write` ignorée lors du rafraîchissement
+(réécrite désormais) ; `refresh_token` écrasé par `None` quand la plateforme
+n'en renvoie pas de nouveau (l'ancien est conservé) ; bornes `since`/`until`
+naïves comparées à des colonnes `timestamptz` (normalisées en UTC) ; une
+exemption de test trop large qui dispensait `POST /credentials/oauth/{platform}/start`
+(pourtant authentifiée) du contrôle systématique d'authentification, au lieu
+du seul callback ; absence de test exerçant la branche « rafraîchissement
+réussi puis nouvelle tentative » côté mesure de performance (ajoutée, avec
+son double `TokenExpiringEngagementMetricsClient`).
+
+**Action** : tous les correctifs appliqués, tests dédiés ajoutés
+(`tests/test_credentials_platform_calls.py` pour le helper partagé,
+extensions de `tests/test_metrics_collection.py`).
+
+---
+
 ### 2026-08-05 — Jalon 7 : revue humaine + publication, deux interprétations et une contradiction de spec tranchée avec l'utilisateur
 
 **Déclencheur** : implémentation de `05-revue-humaine.md` et

@@ -21,7 +21,7 @@ from app.routers import (
     editorial_topics,
     health,
     me,
-    placeholders,
+    metrics,
     runs,
     social_posts,
 )
@@ -54,7 +54,7 @@ def create_app() -> FastAPI:
     app.include_router(articles.router)
     app.include_router(social_posts.router)
     app.include_router(corrections.router)
-    app.include_router(placeholders.router)
+    app.include_router(metrics.router)
 
     return app
 

@@ -22,6 +22,7 @@ from app.models import (
     Article,
     ContentStatus,
     Correction,
+    Metric,
     Publication,
     Review,
     SocialPost,
@@ -31,6 +32,7 @@ from app.schemas.generation import (
     SocialPostResponse,
     SocialPostUpdate,
 )
+from app.schemas.metrics import MetricResponse
 from app.schemas.publication import PublicationResponse
 from app.schemas.review import ReviewAction, ReviewCreate, ReviewResponse
 from app.services import publication as publication_service
@@ -195,6 +197,39 @@ def read_publication(
             message="Aucune publication pour ce post.",
         )
     return _publication_to_response(pub)
+
+
+@router.get("/{social_post_id}/metrics")
+def read_social_post_metrics(
+    social_post_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+) -> list[MetricResponse]:
+    """`07-mesure-performance.md#utilisation-des-metriques-collectees`.
+
+    Historique complet, pas seulement le dernier releve : plusieurs
+    enregistrements `metrics` par post, distingues par `collected_at`
+    (`#principes`, collecte differee et repetee, pas figee).
+    """
+    post = _get_owned_social_post(session, current_user, social_post_id)
+    metrics = session.scalars(
+        select(Metric)
+        .join(Publication, Publication.id == Metric.publication_id)
+        .where(Publication.social_post_id == post.id)
+        .order_by(Metric.collected_at)
+    ).all()
+    return [
+        MetricResponse(
+            id=metric.id,
+            publication_id=metric.publication_id,
+            collected_at=metric.collected_at,
+            impressions=metric.impressions,
+            likes=metric.likes,
+            comments=metric.comments,
+            shares=metric.shares,
+            clicks=metric.clicks,
+            engagement_rate=metric.engagement_rate,
+        )
+        for metric in metrics
+    ]
 
 
 @router.post("/{social_post_id}/publish", status_code=status.HTTP_202_ACCEPTED)
