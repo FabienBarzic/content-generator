@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import RunStatus, User
+from app.services.dispatcher_doubles import RecordingJobDispatcher
 from tests import factories
 
 ALICE = {"email": "alice@example.com", "password": "un-mot-de-passe-solide"}
@@ -210,6 +211,21 @@ class TestRuns:
 
         assert response.status_code == 202
         assert response.json()["status"] == "pending"
+
+    def test_trigger_dispatches_the_job(
+        self,
+        client: TestClient,
+        db_session: Session,
+        job_dispatcher: RecordingJobDispatcher,
+    ) -> None:
+        """`10-orchestration-jobs.md#declenchement-manuel`."""
+        signup_and_login(client, ALICE)
+        complete_onboarding(client)
+        alice = current_user(db_session, ALICE["email"])
+
+        client.post("/runs/trigger")
+
+        assert job_dispatcher.dispatched == [alice.id]
 
     def test_trigger_refuses_when_a_run_is_already_active(
         self, client: TestClient

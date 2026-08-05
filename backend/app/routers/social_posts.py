@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Annotated
 
@@ -35,11 +36,16 @@ from app.schemas.generation import (
 from app.schemas.metrics import MetricResponse
 from app.schemas.publication import PublicationResponse
 from app.schemas.review import ReviewAction, ReviewCreate, ReviewResponse
+from app.services import orchestration
 from app.services import publication as publication_service
+from app.services.dispatcher import JobDispatcher, get_job_dispatcher
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/social-posts", tags=["posts sociaux"])
 
 SessionDep = Annotated[Session, Depends(get_session)]
+DispatcherDep = Annotated[JobDispatcher, Depends(get_job_dispatcher)]
 
 
 def _to_response(post: SocialPost) -> SocialPostResponse:
@@ -113,6 +119,7 @@ def review_social_post(
     payload: ReviewCreate,
     session: SessionDep,
     current_user: CurrentUser,
+    dispatcher: DispatcherDep,
 ) -> ReviewResponse:
     """`05-revue-humaine.md#revue-des-posts-sociaux-apres-approbation-de`.
 
@@ -171,7 +178,7 @@ def review_social_post(
         )
         session.flush()
 
-    return ReviewResponse(
+    response = ReviewResponse(
         id=review.id,
         target_type=review.target_type,
         target_id=review.target_id,
@@ -180,6 +187,25 @@ def review_social_post(
         comment=review.comment,
         reviewed_at=review.reviewed_at,
     )
+
+    if orchestration.is_run_fully_reviewed(session, article.run_id):
+        # Commit explicite : le dispatcher ouvre sa propre session pour
+        # executer le job (`app/services/dispatcher.py`, docstring de
+        # `SynchronousJobDispatcher`), elle doit pouvoir lire cette revue.
+        session.commit()
+        try:
+            dispatcher.resume(current_user.id, article.run_id)
+        except Exception:
+            # Meme raisonnement que `app/routers/articles.py:review_article` :
+            # la revue est deja committee, un echec de reprise ne doit pas lui
+            # etre impute (audit de securite, jalon 9).
+            logger.exception(
+                "Echec de reprise du run %s apres revue du post %s.",
+                article.run_id,
+                post.id,
+            )
+
+    return response
 
 
 @router.get("/{social_post_id}/publication")

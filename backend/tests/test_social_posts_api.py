@@ -19,6 +19,7 @@ from app.models import (
     SocialPost,
     User,
 )
+from app.services.dispatcher_doubles import RecordingJobDispatcher
 from tests import factories
 
 ALICE = {"email": "alice@example.com", "password": "un-mot-de-passe-solide"}
@@ -95,6 +96,21 @@ class TestReview:
 
         assert response.status_code == 201
         assert client.get(f"/social-posts/{post.id}").json()["status"] == "approved"
+
+    def test_reviewing_the_last_pending_post_dispatches_the_job(
+        self,
+        client: TestClient,
+        db_session: Session,
+        job_dispatcher: RecordingJobDispatcher,
+    ) -> None:
+        """`10-orchestration-jobs.md#reprise-apres-revue-humaine`."""
+        signup_and_login(client, ALICE)
+        alice = user_by_email(db_session, ALICE["email"])
+        post, article = seed_social_post(db_session, alice)
+
+        client.post(f"/social-posts/{post.id}/review", json={"action": "approved"})
+
+        assert job_dispatcher.resumed == [(alice.id, article.run_id)]
 
     def test_edited_action_replaces_content_and_approves(
         self, client: TestClient, db_session: Session

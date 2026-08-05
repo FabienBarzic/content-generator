@@ -130,6 +130,21 @@ class Settings(BaseSettings):
     # --- Declinaison sociale (`04-declinaison-sociale.md`) ---
     social_post_max_tokens: int = 1024
 
+    # --- Orchestration (`10-orchestration-jobs.md`) ---
+    # Etape 6 (publication) : erreurs transitoires retentees automatiquement,
+    # jusqu'a 3 tentatives avec un backoff croissant
+    # (`#gestion-des-erreurs-par-etape`,
+    # `06-publication-api.md#gestion-des-erreurs-et-retry`). Valeurs non
+    # chiffrees par la spec, retenues a l'implementation.
+    publication_retry_max_attempts: int = 3
+    publication_retry_backoff_seconds: float = 1.0
+
+    # --- Mesure de performance (`07-mesure-performance.md`) ---
+    # Points de collecte J+1 et J+7 apres publication
+    # (`#mecanique-de-collecte`, exemple donne par la spec).
+    metrics_collection_day_1: int = 1
+    metrics_collection_day_2: int = 7
+
     @property
     def cookies_require_https(self) -> bool:
         """Positionne l'attribut `Secure` des cookies de session.

@@ -11,8 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from itertools import count
 
+from app.config import get_settings
 from app.models import SocialPlatform
-from app.services.publication import AuthenticationError, PublishError
+from app.services.publication import (
+    AuthenticationError,
+    PublishError,
+    SocialPublisherClient,
+)
 
 _external_ids = count(1)
 
@@ -66,3 +71,27 @@ class TokenExpiringSocialPublisherClient:
         if access_token != self.valid_token:
             raise AuthenticationError("Jeton expire.")
         return f"ext-{next(_external_ids)}"
+
+
+_social_publisher_client = RecordingSocialPublisherClient()
+
+
+def get_social_publisher_client() -> SocialPublisherClient:
+    """Dependance FastAPI/orchestration fournissant le client de publication.
+
+    *Fail closed* : aucun adaptateur reel n'existe encore pour LinkedIn/Twitter
+    (`app/services/publication.py`, docstring de `SocialPublisherClient`) —
+    servir une doublure hors developpement publierait silencieusement du
+    contenu factice a la place d'un vrai post, ou pire, echouerait de facon
+    non evidente. Point de substitution unique pour le jalon de deploiement :
+    brancher l'adaptateur reel ici suffira.
+    """
+    settings = get_settings()
+    if not settings.allows_test_doubles:
+        raise RuntimeError(
+            "RecordingSocialPublisherClient est interdit en environnement "
+            f"'{settings.app_env}' : aucun adaptateur reel n'existe encore "
+            "pour LinkedIn/Twitter, brancher l'implementation reelle du "
+            "fournisseur (jalon de deploiement)."
+        )
+    return _social_publisher_client

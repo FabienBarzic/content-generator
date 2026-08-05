@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Article, ContentStatus, Correction, Review, Run, RunStatus, User
+from app.services.dispatcher_doubles import RecordingJobDispatcher
 from tests import factories
 
 ALICE = {"email": "alice@example.com", "password": "un-mot-de-passe-solide"}
@@ -221,21 +222,28 @@ class TestReviewRejectionCascade:
         assert client.get(f"/social-posts/{post_a.id}").json()["status"] == "rejected"
         assert client.get(f"/social-posts/{post_b.id}").json()["status"] == "rejected"
 
-    def test_rejection_completes_the_run_without_publishing(
-        self, client: TestClient, db_session: Session
+    def test_rejection_triggers_the_job_dispatcher(
+        self,
+        client: TestClient,
+        db_session: Session,
+        job_dispatcher: RecordingJobDispatcher,
     ) -> None:
-        """`05-revue-humaine.md#semantique-de-runs-status-completed`."""
+        """`05-revue-humaine.md#semantique-de-runs-status-completed`.
+
+        Un rejet ne laisse plus rien en attente de revue : la reprise de
+        l'etape 6 est declenchee immediatement (`orchestration.is_run_fully_reviewed`,
+        jalon 9), qui termine le run sans rien publier. La transition
+        `runs.status = completed` elle-meme est testee au niveau du service
+        d'orchestration (`tests/test_orchestration.py`), pas ici — ce test
+        verifie seulement que le routeur declenche bien la reprise.
+        """
         signup_and_login(client, ALICE)
         alice = user_by_email(db_session, ALICE["email"])
-        article, run = seed_article(db_session, alice)
+        article, _run = seed_article(db_session, alice)
 
         client.post(f"/articles/{article.id}/review", json={"action": "rejected"})
 
-        db_session.expire_all()
-        refreshed = db_session.get(Run, run.id)
-        assert refreshed is not None
-        assert refreshed.status == RunStatus.COMPLETED
-        assert refreshed.finished_at is not None
+        assert job_dispatcher.resumed == [(alice.id, article.run_id)]
 
 
 class TestReviewCreatesCorrections:

@@ -25,19 +25,12 @@ from app.errors import ApiError
 from app.models import Run, RunStatus
 from app.schemas.runs import RunListResponse, RunResponse
 from app.services import auth
+from app.services.dispatcher import JobDispatcher, get_job_dispatcher
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
 SessionDep = Annotated[Session, Depends(get_session)]
-
-# Un run est considere actif tant qu'il n'est ni termine ni en echec —
-# `waiting_review` inclus, puisqu'il reprendra apres action de revue
-# (`10-orchestration-jobs.md#principes`).
-ACTIVE_RUN_STATUSES = (
-    RunStatus.PENDING,
-    RunStatus.RUNNING,
-    RunStatus.WAITING_REVIEW,
-)
+DispatcherDep = Annotated[JobDispatcher, Depends(get_job_dispatcher)]
 
 
 def _to_response(run: Run) -> RunResponse:
@@ -93,7 +86,9 @@ def read_run(
 
 
 @router.post("/trigger", status_code=status.HTTP_202_ACCEPTED)
-def trigger_run(session: SessionDep, current_user: CurrentUser) -> RunResponse:
+def trigger_run(
+    session: SessionDep, current_user: CurrentUser, dispatcher: DispatcherDep
+) -> RunResponse:
     """Declenche un run hors cron.
 
     Deux gardes, toutes deux exigees par les specs :
@@ -160,8 +155,17 @@ def trigger_run(session: SessionDep, current_user: CurrentUser) -> RunResponse:
             message="Un run est deja en cours pour ce compte.",
         ) from exc
 
-    # L'invocation reelle du job Scaleway releve de
-    # `10-orchestration-jobs.md#declenchement-manuel` et arrivera avec le
-    # composant d'orchestration. Le run reste `pending` jusque-la : c'est
-    # l'etat que le job consommera, pas un etat incoherent.
-    return _to_response(run)
+    # Commit explicite : le dispatcher (`SynchronousJobDispatcher` en v1)
+    # ouvre sa propre session pour executer le job — une session distincte ne
+    # verrait pas cette ecriture tant qu'elle n'est pas committee (meme
+    # raisonnement que `app/services/llm_calls.py`, docstring de module).
+    session.commit()
+
+    # Reponse construite **avant** l'appel au dispatcher, jamais apres : ce
+    # dernier bloque en v1 (`app/services/dispatcher.py`, docstring de
+    # `SynchronousJobDispatcher`) mais le contrat `202 Accepted` ne doit pas en
+    # dependre — la reponse doit rester la meme le jour ou le dispatcher
+    # devient reellement asynchrone (jalon de deploiement).
+    response = _to_response(run)
+    dispatcher.dispatch(current_user.id)
+    return response
