@@ -279,9 +279,16 @@ class OAuthSecretUnreadableError(RuntimeError):
     """
 
 
-def _read_oauth_tokens(
+def read_oauth_tokens(
     secret_store: SecretStore, reference: CredentialReference
 ) -> OAuthTokens:
+    """Lit et decode les jetons OAuth d'une reference.
+
+    Public : reutilisee par `app/services/publication.py` pour resoudre le
+    credential au moment de l'appel plateforme
+    (`06-publication-api.md#sequencement-par-post-social-approuve`), meme
+    logique que celle deja necessaire a `revoke_credential` ci-dessous.
+    """
     try:
         raw = secret_store.read(reference.secret_manager_ref)
     except SecretNotFoundError as exc:
@@ -292,8 +299,15 @@ def _read_oauth_tokens(
     except json.JSONDecodeError as exc:
         raise OAuthSecretUnreadableError(reference.secret_manager_ref) from exc
 
+    access_token = payload.get("access_token", "")
+    if not access_token:
+        # Un secret sans `access_token` est aussi inutilisable qu'un secret
+        # absent — le traiter comme une chaine vide propagerait un jeton
+        # invalide jusqu'a l'appel de plateforme (audit de securite, jalon 7).
+        raise OAuthSecretUnreadableError(reference.secret_manager_ref)
+
     return OAuthTokens(
-        access_token=payload.get("access_token", ""),
+        access_token=access_token,
         refresh_token=payload.get("refresh_token"),
     )
 
@@ -326,7 +340,7 @@ def revoke_credential(
     if reference.purpose.endswith("_oauth"):
         platform = SocialPlatform(reference.purpose.removesuffix("_oauth"))
         try:
-            tokens = _read_oauth_tokens(secret_store, reference)
+            tokens = read_oauth_tokens(secret_store, reference)
             # Sans cet appel, le jeton reste utilisable cote plateforme.
             oauth_client.revoke(platform, tokens)
         # Volontairement large : secret illisible, indisponibilite du magasin,

@@ -81,12 +81,22 @@ class Review(Base):
 
 
 class Publication(UUIDPrimaryKey, Base):
-    """Publication d'un post social sur une plateforme."""
+    """Publication d'un post social sur une plateforme.
+
+    Au plus un enregistrement par `social_post_id` — porte au niveau du
+    schema (`UniqueConstraint` ci-dessous), pas seulement verifie en
+    application, pour la meme raison que `uq_runs_one_active_per_user`
+    (`app/models/pipeline.py`) : un `SELECT` puis `INSERT` laisserait passer
+    deux requetes concurrentes. Cette contrainte porte aussi la regle de
+    retry de `06-publication-api.md#gestion-des-erreurs-et-retry` — une
+    tentative retentee **reutilise** cet unique enregistrement (mise a jour
+    en place), elle n'en cree jamais un second.
+    """
 
     __tablename__ = "publications"
 
     social_post_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("social_posts.id"), nullable=False
+        Uuid, ForeignKey("social_posts.id"), nullable=False, unique=True
     )
     platform: Mapped[SocialPlatform] = mapped_column(SOCIAL_PLATFORM, nullable=False)
     status: Mapped[PublicationStatus] = mapped_column(

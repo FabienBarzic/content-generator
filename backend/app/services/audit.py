@@ -29,6 +29,7 @@ EVENT_PASSWORD_RESET_COMPLETED = "password_reset_completed"
 EVENT_CREDENTIAL_CREATED = "credential_created"
 EVENT_CREDENTIAL_REVOKED = "credential_revoked"
 EVENT_CREDENTIAL_REVOCATION_FAILED = "credential_revocation_failed"
+EVENT_CREDENTIAL_EXPIRED = "credential_expired"
 EVENT_OAUTH_CALLBACK_REJECTED = "oauth_callback_rejected"
 EVENT_ACCOUNT_DELETED = "account_deleted"
 

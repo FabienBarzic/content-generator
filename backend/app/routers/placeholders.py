@@ -10,7 +10,10 @@ le composant qui l'implementera, pour qu'un 501 rencontre en developpement
 indique immediatement ou aller.
 
 **A retirer au fur et a mesure** : laisser un 501 apres l'implementation de son
-composant serait pire que ne rien declarer.
+composant serait pire que ne rien declarer. Les routes `/articles/*` et
+`/social-posts/*` (generation-article, declinaison-sociale, revue-humaine,
+publication-api) sont parties au jalon 7 : `app/routers/articles.py` et
+`app/routers/social_posts.py`.
 
 Note de conception : l'authentification est declaree **au niveau du routeur**
 et non par un parametre `current_user` dans chaque signature. Une version
@@ -38,56 +41,6 @@ def _not_implemented(component: str) -> ApiError:
         error_code="not_implemented",
         message=f"Disponible avec le composant {component}.",
     )
-
-
-@router.get("/articles")
-def list_articles() -> None:
-    raise _not_implemented("generation-article")
-
-
-@router.get("/articles/{article_id}")
-def read_article(article_id: uuid.UUID) -> None:
-    raise _not_implemented("generation-article")
-
-
-@router.patch("/articles/{article_id}")
-def update_article(article_id: uuid.UUID) -> None:
-    raise _not_implemented("revue-humaine")
-
-
-@router.post("/articles/{article_id}/review")
-def review_article(article_id: uuid.UUID) -> None:
-    raise _not_implemented("revue-humaine")
-
-
-@router.get("/articles/{article_id}/social-posts")
-def list_social_posts(article_id: uuid.UUID) -> None:
-    raise _not_implemented("declinaison-sociale")
-
-
-@router.get("/social-posts/{social_post_id}")
-def read_social_post(social_post_id: uuid.UUID) -> None:
-    raise _not_implemented("declinaison-sociale")
-
-
-@router.patch("/social-posts/{social_post_id}")
-def update_social_post(social_post_id: uuid.UUID) -> None:
-    raise _not_implemented("revue-humaine")
-
-
-@router.post("/social-posts/{social_post_id}/review")
-def review_social_post(social_post_id: uuid.UUID) -> None:
-    raise _not_implemented("revue-humaine")
-
-
-@router.get("/social-posts/{social_post_id}/publication")
-def read_publication(social_post_id: uuid.UUID) -> None:
-    raise _not_implemented("publication-api")
-
-
-@router.post("/social-posts/{social_post_id}/publish")
-def publish_social_post(social_post_id: uuid.UUID) -> None:
-    raise _not_implemented("publication-api")
 
 
 @router.get("/social-posts/{social_post_id}/metrics")

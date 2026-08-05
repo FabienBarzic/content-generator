@@ -18,7 +18,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Correction, CorrectionType, Review, User
+from app.models import (
+    ContentStatus,
+    Correction,
+    CorrectionType,
+    Publication,
+    Review,
+    User,
+)
 from tests import factories
 
 ALICE = {"email": "alice@example.com", "password": "un-mot-de-passe-solide"}
@@ -47,6 +54,7 @@ class TestEveryRouteRequiresAuthentication:
             ("post", "/editorial-topics"),
             ("get", "/runs"),
             ("post", "/runs/trigger"),
+            ("get", "/articles"),
             ("get", "/corrections"),
             ("get", "/metrics/summary"),
             ("get", "/llm-usage/summary"),
@@ -185,3 +193,123 @@ class TestJoinBasedIsolation:
         stored = db_session.scalars(select(Review)).one()
         assert stored.user_id == owner.id
         assert review.user_id == owner.id
+
+
+class TestArticlesAndSocialPostsIsolation:
+    """`social_posts` et `publications` s'isolent par jointure jusqu'a
+    `articles.user_id` — le chemin le plus fragile signale par
+    `app/models/generation.py` (docstring de module).
+    """
+
+    def test_another_users_article_returns_404_on_read(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article = factories.make_article(db_session, user=bob)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+
+        assert client.get(f"/articles/{article.id}").status_code == 404
+
+    def test_another_users_article_returns_404_on_patch(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article = factories.make_article(db_session, user=bob)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.patch(f"/articles/{article.id}", json={"title": "Vole"})
+
+        assert response.status_code == 404
+
+    def test_another_users_article_returns_404_on_review(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article = factories.make_article(db_session, user=bob)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.post(
+            f"/articles/{article.id}/review", json={"action": "approved"}
+        )
+
+        assert response.status_code == 404
+
+    def test_another_users_article_is_absent_from_the_list(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        factories.make_article(db_session, user=bob)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+
+        assert client.get("/articles").json()["items"] == []
+
+    def test_another_users_social_post_returns_404(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        """Isolation par jointure : `social_posts` ne porte pas de `user_id`."""
+        bob = factories.make_user(db_session)
+        article = factories.make_article(db_session, user=bob)
+        post = factories.make_social_post(db_session, article=article)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+
+        assert client.get(f"/social-posts/{post.id}").status_code == 404
+
+    def test_another_users_social_post_returns_404_on_patch(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article = factories.make_article(db_session, user=bob)
+        post = factories.make_social_post(db_session, article=article)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.patch(f"/social-posts/{post.id}", json={"content": "Vole"})
+
+        assert response.status_code == 404
+
+    def test_another_users_social_post_returns_404_on_publish(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article = factories.make_article(
+            db_session, user=bob, status=ContentStatus.APPROVED
+        )
+        post = factories.make_social_post(
+            db_session, article=article, status=ContentStatus.APPROVED
+        )
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.post(f"/social-posts/{post.id}/publish")
+
+        assert response.status_code == 404
+
+    def test_publication_read_isolated_by_owning_article(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        """La publication n'a pas non plus de `user_id` propre."""
+        bob = factories.make_user(db_session)
+        article = factories.make_article(
+            db_session, user=bob, status=ContentStatus.APPROVED
+        )
+        post = factories.make_social_post(
+            db_session, article=article, status=ContentStatus.APPROVED
+        )
+        publication = factories.make_publication(db_session, social_post=post)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.get(f"/social-posts/{post.id}/publication")
+
+        assert response.status_code == 404
+        # Contre-epreuve : la publication existe bien, seule sa visibilite est
+        # bloquee — sinon ce test passerait meme si l'endpoint etait cassé.
+        assert db_session.get(Publication, publication.id) is not None
