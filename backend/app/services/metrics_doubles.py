@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.config import get_settings
 from app.models import SocialPlatform
 from app.services.metrics_collection import (
     AuthenticationError,
+    EngagementMetricsClient,
     EngagementSnapshot,
     MetricsCollectionError,
 )
@@ -72,3 +74,24 @@ class TokenExpiringEngagementMetricsClient:
         if access_token != self.valid_token:
             raise AuthenticationError("Jeton expire.")
         return self.snapshot
+
+
+_engagement_metrics_client = RecordingEngagementMetricsClient()
+
+
+def get_engagement_metrics_client() -> EngagementMetricsClient:
+    """Dependance fournissant le client de collecte de metriques.
+
+    *Fail closed*, meme raisonnement que
+    `app/services/publication_doubles.py:get_social_publisher_client` : aucun
+    adaptateur reel n'existe encore pour les API d'engagement LinkedIn/Twitter.
+    """
+    settings = get_settings()
+    if not settings.allows_test_doubles:
+        raise RuntimeError(
+            "RecordingEngagementMetricsClient est interdit en environnement "
+            f"'{settings.app_env}' : aucun adaptateur reel n'existe encore "
+            "pour les API d'engagement LinkedIn/Twitter, brancher "
+            "l'implementation reelle du fournisseur (jalon de deploiement)."
+        )
+    return _engagement_metrics_client

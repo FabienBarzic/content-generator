@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -23,8 +23,6 @@ from app.models import (
     ContentStatus,
     Correction,
     Review,
-    Run,
-    RunStatus,
     SocialPost,
 )
 from app.schemas.generation import (
@@ -35,10 +33,15 @@ from app.schemas.generation import (
     SocialPostResponse,
 )
 from app.schemas.review import ReviewAction, ReviewCreate, ReviewResponse
+from app.services import orchestration
+from app.services.dispatcher import JobDispatcher, get_job_dispatcher
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/articles", tags=["articles"])
 
 SessionDep = Annotated[Session, Depends(get_session)]
+DispatcherDep = Annotated[JobDispatcher, Depends(get_job_dispatcher)]
 
 
 def _to_response(article: Article) -> ArticleResponse:
@@ -165,15 +168,20 @@ def review_article(
     payload: ReviewCreate,
     session: SessionDep,
     current_user: CurrentUser,
+    dispatcher: DispatcherDep,
 ) -> ReviewResponse:
     """`05-revue-humaine.md#revue-de-l-article-obligatoire-en-premier`.
 
     Trois actions : `approved` et `edited` approuvent (`edited` remplace au
     passage `body_markdown` par `edited_content`) ; `rejected` rejette et
-    **cascade** sur les `social_posts` derives, qui ne sont plus pertinents,
-    et termine le run sans publication
+    **cascade** sur les `social_posts` derives, qui ne sont plus pertinents.
+
+    Un rejet ne laisse plus rien en attente de revue pour ce run : la reprise
+    de l'etape 6 est declenchee ici meme (`is_run_fully_reviewed`), qui
+    termine le run sans rien publier
     (`05-revue-humaine.md#semantique-de-runs-status-completed` : `completed`
-    ne signifie pas publie).
+    ne signifie pas publie — `orchestration.py` la fixe, ce routeur ne la
+    fixe plus lui-meme depuis le jalon 9).
     """
     article = _get_owned_article(session, current_user, article_id)
 
@@ -198,10 +206,6 @@ def review_article(
             .where(SocialPost.article_id == article.id)
             .values(status=ContentStatus.REJECTED)
         )
-        run = session.get(Run, article.run_id)
-        if run is not None:
-            run.status = RunStatus.COMPLETED
-            run.finished_at = datetime.now(UTC)
 
     review = Review(
         user_id=current_user.id,
@@ -228,7 +232,7 @@ def review_article(
         )
         session.flush()
 
-    return ReviewResponse(
+    response = ReviewResponse(
         id=review.id,
         target_type=review.target_type,
         target_id=review.target_id,
@@ -237,3 +241,25 @@ def review_article(
         comment=review.comment,
         reviewed_at=review.reviewed_at,
     )
+
+    if orchestration.is_run_fully_reviewed(session, article.run_id):
+        # Commit explicite : le dispatcher ouvre sa propre session pour
+        # executer le job (`app/services/dispatcher.py`, docstring de
+        # `SynchronousJobDispatcher`), elle doit pouvoir lire cette revue.
+        session.commit()
+        try:
+            dispatcher.resume(current_user.id, article.run_id)
+        except Exception:
+            # La revue est deja committee : un echec de reprise (dispatcher
+            # indisponible, panne de plateforme) ne doit jamais faire echouer
+            # la revue elle-meme, qui n'a rien a voir avec la publication
+            # (audit de securite, jalon 9). Le run reste `waiting_review`
+            # jusqu'a une reprise manuelle (`app/cli/resume_run.py`) — limite
+            # documentee de ce jalon, cf. `specs/coherence-log.md`.
+            logger.exception(
+                "Echec de reprise du run %s apres revue de l'article %s.",
+                article.run_id,
+                article.id,
+            )
+
+    return response

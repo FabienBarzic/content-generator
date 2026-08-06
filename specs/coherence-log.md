@@ -19,6 +19,102 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-05 — Jalon 9 : orchestration des jobs
+
+**Déclencheur** : implémentation de `10-orchestration-jobs.md` — le job qui
+séquence les composants 1 à 6 pour un utilisateur donné, et le mécanisme de
+déclenchement partagé entre `POST /runs/trigger` et la reprise après revue.
+
+**Reprise « existence d'artefact »**, pas confiance dans `current_step` seul,
+pour les étapes 1, 3 et 4 : `monitoring_signals`/`articles`/`social_posts`
+existants pour le run font foi, c'est la colonne « se termine par » de
+`#sequencement-du-run-hebdomadaire` prise au pied de la lettre. Exception
+assumée pour l'étape 2 (sélection de sujet) : `editorial_topics` ne porte pas
+de `run_id`, donc aucun moyen d'observer après coup quel sujet avait été
+sélectionné pour un run interrompu à cet endroit précis — une reprise à ce
+point rejoue simplement la sélection, quitte à retenir un autre sujet.
+Assumé comme « recommencer proprement » plutôt que reconstituer un état
+imparfaitement observable, conformément à l'allocation explicite de
+`#principes` (deuxième puce).
+
+**Aucun mécanisme d'énumération hebdomadaire des utilisateurs dans le code
+applicatif.** `#principes` dit « un job = un run = un utilisateur » ; le
+« qui, quand » (quels utilisateurs sont dus cette semaine, fréquence du cron)
+relève de `15-deploiement.md` (configuration du cron Scaleway), pas de ce
+composant. `app/cli/run_generation_job.py` est donc paramétré par un seul
+`user_id`, exactement ce que Scaleway invoquera une fois par utilisateur.
+
+**Audit de sécurité (`security-auditor`, obligatoire — première fois qu'un
+job traverse six composants pour un utilisateur donné, et second
+consommateur du cycle de vie des credentials après le jalon 8) : 0 critique,
+6 importants, 6 mineurs. Tous les importants corrigés avant de considérer le
+jalon terminé, sauf un, assumé et documenté ci-dessous :**
+
+1. **Contournement du quota de déclenchement manuel depuis les endpoints de
+   revue.** Le dispatcher initial n'exposait qu'un `dispatch(user_id)` sans
+   identité de run ; côté job, l'absence de run actif déclenchait la
+   création d'un tout nouveau run — hors quota et hors garde d'onboarding —
+   et un run différent de celui réellement revu pouvait être clos par
+   erreur. Corrigé en scindant le point d'entrée en deux, jamais confondus :
+   `run_weekly_job(user)` (étapes 1-4, ne touche jamais un run
+   `waiting_review`) et `resume_after_review(user, run)` (étape 6 pour un run
+   **précis**, fourni explicitement par l'endpoint de revue qui vient de
+   vérifier `is_run_fully_reviewed` pour ce run). `JobDispatcher` reflète
+   cette scission (`dispatch`/`resume`), tout comme les endpoints appelants.
+2. **Aucun verrou sur la reprise d'un run actif.** `_get_or_create_active_run`
+   verrouille désormais la ligne trouvée (`FOR UPDATE`) et protège la
+   création contre une course via `uq_runs_one_active_per_user` — deux
+   invocations concurrentes ne peuvent plus exécuter le même run en
+   parallèle ni en créer deux.
+3. **Retry de publication non discriminant.** La boucle de l'étape 6
+   s'arrête désormais dès que le credential OAuth de la plateforme n'est
+   plus `valid` (vérifié après chaque tentative infructueuse), plutôt que de
+   rejouer jusqu'à 3 tentatives identiques dont l'issue est déjà connue.
+4. **Endpoints de revue rendus indisponibles par une dépendance de
+   publication.** `get_job_dispatcher` (FastAPI) ne construit plus le
+   `publisher` *fail closed* à la résolution de la dépendance — seule
+   `resume()` le fait, et uniquement au moment où elle est réellement
+   invoquée. La très large majorité des revues (contenu encore `draft`
+   après coup) ne déclenchent jamais cette résolution.
+5. **Fin de run confiée à un appel best-effort, verrouillage possible.** Les
+   endpoints de revue committent la revue **avant** d'appeler `resume()`, et
+   catchent toute exception de cet appel : un échec de reprise ne fait plus
+   jamais échouer la revue elle-même. Le run reste alors `waiting_review`
+   sans reprise automatique — limite assumée, voir point non corrigé
+   ci-dessous.
+6. **`orchestration.py` ne revalidait l'appartenance d'aucun objet qu'elle
+   manipule**, seul service du projet dans ce cas (jalons 6/7 : convention
+   de vérification explicite dans chaque fonction prenant un `user`).
+   `resume_after_review` vérifie désormais `run.user_id == user.id` avant
+   toute action, cohérent avec le reste du projet.
+
+**Point important non corrigé, assumé et documenté** : `SynchronousJobDispatcher`
+exécute le job entier dans le thread de la requête HTTP qui l'a déclenché,
+sans garde *fail closed* contrairement aux autres doublures de production
+(`SocialPublisherClient`, `EngagementMetricsClient`, `OAuthClient`). Ce n'est
+pas la même catégorie de risque : les autres doublures simulent une donnée
+ou une intégration absente, celle-ci **exécute réellement le job**, juste
+via un mécanisme différent (synchrone en process) de la cible finale
+(Scaleway Serverless Jobs, asynchrone). La bloquer *fail closed* casserait
+la fonctionnalité même que ce jalon livre. Le compromis reste documenté dans
+`app/services/dispatcher.py` (risque d'épuisement du pool de connexions sous
+plusieurs dispatches concurrents) : à corriger par l'implémentation Scaleway
+réelle au jalon de déploiement, pas par une doublure supplémentaire ici.
+
+**Mécanisme de secours pour un run bloqué en `waiting_review`** (conséquence
+du point 5) : `app/cli/resume_run.py`, commande operateur qui rejoue
+`resume_after_review` pour un `user_id`/`run_id` donnés une fois la cause de
+l'échec initial corrigée. Pas d'automatisation (pas de cron de retry) en
+v1 — au-delà du périmètre de ce jalon, et la fréquence attendue de ce cas
+(échec du dispatcher lui-même, pas de la plateforme) est faible tant que le
+dispatcher synchrone reste la seule implémentation.
+
+**Action** : tous les correctifs applicables appliqués, tests dédiés ajoutés
+(`tests/test_orchestration.py`, notamment la scission
+`run_weekly_job`/`resume_after_review` et la garde d'appartenance).
+
+---
+
 ### 2026-08-05 — Jalon 8 : mesure de performance + post-mortem
 
 **Déclencheur** : implémentation de `07-mesure-performance.md` (le

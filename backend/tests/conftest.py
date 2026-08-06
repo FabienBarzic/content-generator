@@ -36,6 +36,8 @@ from app import db as app_db  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import Base  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.services.dispatcher import get_job_dispatcher  # noqa: E402
+from app.services.dispatcher_doubles import RecordingJobDispatcher  # noqa: E402
 from app.services.email import RecordingEmailSender, get_email_sender  # noqa: E402
 from app.services.providers import StubOAuthClient, get_oauth_client  # noqa: E402
 from app.services.secrets import LocalSecretStore, get_secret_store  # noqa: E402
@@ -177,10 +179,25 @@ def oauth_client() -> StubOAuthClient:
     return StubOAuthClient()
 
 
+@pytest.fixture
+def job_dispatcher() -> RecordingJobDispatcher:
+    """Dispatcher de test : enregistre sans jamais executer le job reel.
+
+    **Substitution obligatoire pour tout test HTTP** : le dispatcher reel
+    (`SynchronousJobDispatcher`) declenche recherche web, appels LLM et
+    publication des l'invocation — sans cette substitution, chaque test qui
+    touche `POST /runs/trigger` ou la derniere action de revue d'un run
+    joindrait des services externes reels
+    (`app/services/dispatcher_doubles.py`, docstring de module).
+    """
+    return RecordingJobDispatcher()
+
+
 def _build_client(
     email_sender: RecordingEmailSender,
     secret_store: LocalSecretStore,
     oauth_client: StubOAuthClient,
+    job_dispatcher: RecordingJobDispatcher,
     *,
     raise_server_exceptions: bool,
 ) -> Iterator[TestClient]:
@@ -189,6 +206,7 @@ def _build_client(
     app.dependency_overrides[get_email_sender] = lambda: email_sender
     app.dependency_overrides[get_secret_store] = lambda: secret_store
     app.dependency_overrides[get_oauth_client] = lambda: oauth_client
+    app.dependency_overrides[get_job_dispatcher] = lambda: job_dispatcher
 
     # Base HTTPS et non HTTP : les cookies de session portent l'attribut
     # `Secure` des que l'environnement n'est pas `local`
@@ -211,18 +229,23 @@ def client(
     email_sender: RecordingEmailSender,
     secret_store: LocalSecretStore,
     oauth_client: StubOAuthClient,
+    job_dispatcher: RecordingJobDispatcher,
 ) -> Iterator[TestClient]:
     """Client HTTP exercant la vraie couche transactionnelle de l'application.
 
-    Seules les dependances **externes** (email, secrets, OAuth) sont
-    substituees : aucun test ne joint un service reel, mais chaque test
-    verifie le vrai comportement de commit et de rollback.
+    Seules les dependances **externes** (email, secrets, OAuth, dispatcher de
+    job) sont substituees : aucun test ne joint un service reel, mais chaque
+    test verifie le vrai comportement de commit et de rollback.
 
     Les exceptions serveur sont relancees : un 500 inattendu doit faire echouer
     le test avec sa trace, pas se cacher derriere une reponse.
     """
     yield from _build_client(
-        email_sender, secret_store, oauth_client, raise_server_exceptions=True
+        email_sender,
+        secret_store,
+        oauth_client,
+        job_dispatcher,
+        raise_server_exceptions=True,
     )
 
 
@@ -231,6 +254,7 @@ def client_reading_error_responses(
     email_sender: RecordingEmailSender,
     secret_store: LocalSecretStore,
     oauth_client: StubOAuthClient,
+    job_dispatcher: RecordingJobDispatcher,
 ) -> Iterator[TestClient]:
     """Client qui laisse passer la reponse 500 au lieu de relancer l'exception.
 
@@ -239,5 +263,9 @@ def client_reading_error_responses(
     HTTP, et cela ne se verifie qu'en lisant la reponse reellement renvoyee.
     """
     yield from _build_client(
-        email_sender, secret_store, oauth_client, raise_server_exceptions=False
+        email_sender,
+        secret_store,
+        oauth_client,
+        job_dispatcher,
+        raise_server_exceptions=False,
     )
