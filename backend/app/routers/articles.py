@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -20,14 +21,17 @@ from app.errors import ApiError
 from app.models import (
     TARGET_TYPE_ARTICLE,
     Article,
+    ArticleSource,
     ContentStatus,
     Correction,
+    MonitoringSignal,
     Review,
     SocialPost,
 )
 from app.schemas.generation import (
     ArticleListResponse,
     ArticleResponse,
+    ArticleSourceOut,
     ArticleUpdate,
     ContentStatusOut,
     SocialPostResponse,
@@ -44,7 +48,9 @@ SessionDep = Annotated[Session, Depends(get_session)]
 DispatcherDep = Annotated[JobDispatcher, Depends(get_job_dispatcher)]
 
 
-def _to_response(article: Article) -> ArticleResponse:
+def _to_response(
+    article: Article, sources: list[ArticleSourceOut] | None = None
+) -> ArticleResponse:
     return ArticleResponse(
         id=article.id,
         run_id=article.run_id,
@@ -55,7 +61,43 @@ def _to_response(article: Article) -> ArticleResponse:
         body_markdown=article.body_markdown,
         status=ContentStatusOut(article.status.value),
         created_at=article.created_at,
+        sources=sources or [],
     )
+
+
+def _fetch_sources(
+    session: Session, article_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[ArticleSourceOut]]:
+    """Signaux de veille effectivement cites, groupes par article.
+
+    Isolation implicite : `article_ids` provient toujours d'articles deja
+    filtres sur `Article.user_id == current_user.id` par l'appelant — cette
+    fonction ne fait que joindre `article_sources` a `monitoring_signals`
+    pour ces identifiants precis, jamais une requete plus large.
+    """
+    if not article_ids:
+        return {}
+
+    rows = session.execute(
+        select(
+            ArticleSource.article_id,
+            MonitoringSignal.id,
+            MonitoringSignal.url,
+            MonitoringSignal.title,
+        )
+        .join(
+            MonitoringSignal,
+            MonitoringSignal.id == ArticleSource.monitoring_signal_id,
+        )
+        .where(ArticleSource.article_id.in_(article_ids))
+    ).all()
+
+    grouped: dict[uuid.UUID, list[ArticleSourceOut]] = {}
+    for article_id, signal_id, url, title in rows:
+        grouped.setdefault(article_id, []).append(
+            ArticleSourceOut(id=signal_id, url=url, title=title)
+        )
+    return grouped
 
 
 def _social_post_to_response(post: SocialPost) -> SocialPostResponse:
@@ -110,9 +152,13 @@ def list_articles(
         .limit(limit)
         .offset(offset)
     ).all()
+    sources_by_article = _fetch_sources(session, [article.id for article in articles])
 
     return ArticleListResponse(
-        items=[_to_response(article) for article in articles],
+        items=[
+            _to_response(article, sources_by_article.get(article.id))
+            for article in articles
+        ],
         total=total,
         limit=limit,
         offset=offset,
@@ -123,7 +169,9 @@ def list_articles(
 def read_article(
     article_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
 ) -> ArticleResponse:
-    return _to_response(_get_owned_article(session, current_user, article_id))
+    article = _get_owned_article(session, current_user, article_id)
+    sources = _fetch_sources(session, [article.id]).get(article.id)
+    return _to_response(article, sources)
 
 
 @router.patch("/{article_id}")
@@ -146,7 +194,8 @@ def update_article(
         article.body_markdown = payload.body_markdown.strip()
 
     session.flush()
-    return _to_response(article)
+    sources = _fetch_sources(session, [article.id]).get(article.id)
+    return _to_response(article, sources)
 
 
 @router.get("/{article_id}/social-posts")

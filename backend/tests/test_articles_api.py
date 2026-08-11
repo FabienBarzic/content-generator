@@ -91,6 +91,47 @@ class TestReadAndList:
 
         assert response.status_code == 404
 
+    def test_reads_the_articles_cited_sources(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        """`12-frontend-web.md#revue-humaine-parcours` (point 3) : les
+        sources citees doivent etre consultables sans quitter l'ecran."""
+        signup_and_login(client, ALICE)
+        alice = user_by_email(db_session, ALICE["email"])
+        article, _run = seed_article(db_session, alice)
+        signal = factories.make_monitoring_signal(
+            db_session,
+            user_id=alice.id,
+            run_id=article.run_id,
+            title="Un signal cite",
+            url="https://example.test/signal-cite",
+        )
+        factories.make_article_source(
+            db_session, article=article, monitoring_signal=signal
+        )
+        db_session.commit()
+
+        response = client.get(f"/articles/{article.id}")
+
+        assert response.status_code == 200
+        sources = response.json()["sources"]
+        assert len(sources) == 1
+        assert sources[0]["url"] == "https://example.test/signal-cite"
+        assert sources[0]["title"] == "Un signal cite"
+
+    def test_source_of_another_users_article_is_never_returned(
+        self, client: TestClient, db_session: Session
+    ) -> None:
+        bob = factories.make_user(db_session)
+        article, _run = seed_article(db_session, bob)
+        factories.make_article_source(db_session, article=article)
+        db_session.commit()
+
+        signup_and_login(client, ALICE)
+        response = client.get(f"/articles/{article.id}")
+
+        assert response.status_code == 404
+
 
 class TestUpdate:
     def test_edits_title_and_body(

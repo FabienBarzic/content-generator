@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import uuid
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db import get_session
 from app.dependencies import CurrentUser
 from app.models import CredentialReference, SocialPlatform
@@ -109,15 +112,23 @@ def oauth_callback(
     session: SessionDep,
     secret_store: SecretStoreDep,
     oauth_client: OAuthClientDep,
-) -> CredentialResponse:
+) -> RedirectResponse:
     """Callback OAuth.
 
     Volontairement **non protegee par `get_current_user`** : la plateforme
     redirige le navigateur sans garantie que le cookie de session accompagne la
     requete. C'est le `state` a usage unique qui authentifie ce callback et
     resout l'utilisateur — d'ou son caractere non negociable.
+
+    Redirige vers l'ecran Parametres du frontend plutot que de renvoyer le
+    `CredentialResponse` en JSON : ce endpoint n'est jamais appele par un
+    `fetch` du frontend, seulement par une redirection de navigateur depuis la
+    plateforme sociale (jalon 10 — aucun frontend n'existait pour recevoir ce
+    JSON avant ce jalon, cf. `specs/coherence-log.md`). Un echec (`ApiError`)
+    continue de traverser normalement vers le format d'erreur homogene
+    (`app/errors.py`) : seul le chemin de succes change de forme.
     """
-    reference = credentials.complete_oauth(
+    credentials.complete_oauth(
         session,
         platform=platform,
         code=code,
@@ -126,7 +137,12 @@ def oauth_callback(
         secret_store=secret_store,
         oauth_client=oauth_client,
     )
-    return _to_response(reference)
+    query = urlencode({"oauth_connected": platform.value})
+    settings = get_settings()
+    return RedirectResponse(
+        url=f"{settings.frontend_base_url}/settings?{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 
 
 @router.delete("/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)

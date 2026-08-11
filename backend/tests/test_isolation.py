@@ -178,10 +178,16 @@ class TestOAuthStateIsSingleUse:
         response = client.get(
             "/credentials/oauth/linkedin/callback",
             params={"code": "code-autorisation", "state": state},
+            follow_redirects=False,
         )
 
-        assert response.status_code == 200
-        assert response.json()["purpose"] == "linkedin_oauth"
+        # Redirige vers l'ecran Parametres du frontend plutot que de renvoyer
+        # le credential en JSON (jalon 10) : ce callback n'est jamais atteint
+        # par un `fetch`, seulement par une redirection de navigateur.
+        assert response.status_code == 303
+        assert response.headers["location"].endswith(
+            "/settings?oauth_connected=linkedin"
+        )
 
     def test_a_replayed_state_is_rejected_and_audited(
         self, client: TestClient, db_session: Session
@@ -189,7 +195,11 @@ class TestOAuthStateIsSingleUse:
         signup_and_login(client, ALICE)
         state = self._start(client)
         params = {"code": "code-autorisation", "state": state}
-        client.get("/credentials/oauth/linkedin/callback", params=params)
+        client.get(
+            "/credentials/oauth/linkedin/callback",
+            params=params,
+            follow_redirects=False,
+        )
 
         response = client.get("/credentials/oauth/linkedin/callback", params=params)
 

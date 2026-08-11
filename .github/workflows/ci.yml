@@ -37,8 +37,13 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_dev
       APP_ENV: ci
       # Valeur de test, sans aucune portee au-dela de ce job ephemere : la CI
-      # ne signe que des jetons consommes par ses propres tests.
-      JWT_SECRET: ci-only-not-a-real-secret-at-least-32-bytes-long
+      # ne signe que des jetons consommes par ses propres tests. Une ancienne
+      # valeur de ce secret a ete ajoutee a `FORBIDDEN_JWT_SECRETS`
+      # (`app/config.py`, audit de securite jalon 10) une fois publiquement
+      # connue via l'historique Git — generer une nouvelle valeur ici plutot
+      # que de reutiliser une chaine deja apparue dans un commit si ce job
+      # doit un jour changer de secret.
+      JWT_SECRET: gh-actions-ci-ephemeral-secret-32-bytes-min-9f3c7a1e
 
     defaults:
       run:
@@ -69,3 +74,128 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Installer les dependances backend
+        # Necessaire uniquement pour exporter le schema OpenAPI
+        # (`generate:api-types`, ci-dessous) — aucune base de donnees requise,
+        # `export_openapi_schema.py` ne fait que lire les routes/modeles deja
+        # charges en memoire.
+        run: uv sync --frozen
+        working-directory: backend
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Installer les dependances frontend
+        run: npm ci
+        working-directory: frontend
+
+      - name: Generer les types depuis le contrat OpenAPI
+        # `17-pratiques-ingenierie.md#dry` : les types ne sont jamais retapes
+        # a la main. Etape volontairement avant le typage — un contrat backend
+        # qui a bouge sans que le frontend suive fait echouer `typecheck`
+        # ci-dessous, pas silencieusement plus tard en production.
+        run: npm run generate:api-types
+        working-directory: frontend
+
+      - name: Lint
+        run: npm run lint
+        working-directory: frontend
+
+      - name: Formatage
+        run: npm run format:check
+        working-directory: frontend
+
+      - name: Typage
+        run: npm run typecheck
+        working-directory: frontend
+
+      - name: Build
+        run: npm run build
+        working-directory: frontend
+
+  e2e:
+    name: E2E (Playwright)
+    runs-on: ubuntu-latest
+
+    # `17-pratiques-ingenierie.md#tests-end-to-end-playwright` : les 3
+    # parcours critiques (onboarding, revue humaine avec cascade de rejet,
+    # publication) tournent contre un backend et un frontend reels, tous deux
+    # demarres par Playwright lui-meme (`frontend/playwright.config.ts`,
+    # section `webServer`) — ce job ne fait que fournir Postgres et les deux
+    # toolchains.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      JWT_SECRET: ci-only-not-a-real-secret-at-least-32-bytes-long
+      E2E_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_e2e
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Installer les dependances backend
+        run: uv sync --frozen
+        working-directory: backend
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Installer les dependances frontend
+        run: npm ci
+        working-directory: frontend
+
+      - name: Generer les types depuis le contrat OpenAPI
+        run: npm run generate:api-types
+        working-directory: frontend
+
+      - name: Installer Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      - name: Tests E2E
+        run: npm run test:e2e
+        working-directory: frontend
+
+      - name: Publier le rapport Playwright
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 7

@@ -19,6 +19,205 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-11 — Jalon 10 : frontend web
+
+**Déclencheur** : implémentation de `12-frontend-web.md` — les 11 écrans,
+avec le soin décrit en `#parcours-detailles-des-ecrans-critiques` pour
+l'onboarding, la revue humaine et le tableau de bord, plus la suite E2E
+Playwright sur les 3 parcours critiques.
+
+**Même origine, routage par chemin (arbitrage utilisateur)** :
+`15-deploiement.md#composants-d-infrastructure-scaleway` laissait ouvert
+« frontend servi séparément du backend ou via le même container ».
+Soumis à l'utilisateur avant d'écrire la première ligne de frontend, la
+contrainte dure étant `13-auth-multi-tenant.md#connexion` (`SameSite=Strict`,
+déjà auditée au jalon 2) : des origines séparées auraient forcé un
+assouplissement de cette politique. Choix retenu : un seul domaine public en
+production (frontend sur `/`, backend sur `/api`), `next.config.ts` proxyant
+`/api/*` vers le backend en développement (`rewrites()`), aucun middleware
+CORS, aucune modification de la politique de cookie déjà auditée.
+
+**Chargement de données exclusivement côté client** (Client Components,
+jamais Server Components/Server Actions) : évite la complexité de retransmettre
+manuellement les cookies entre `fetch` côté Node et le pot de cookies du
+navigateur — un Server Component ne peut pas nativement lire un cookie
+`httpOnly` comme le `fetch` du navigateur le fait. `src/proxy.ts` fait une
+garde grossière avant rendu (présence du cookie `access_token` uniquement,
+jamais de décodage/vérification du JWT — dupliquerait la logique métier du
+backend, interdit par `12-frontend-web.md#principes`) ; `(app)/layout.tsx`
+gère le cas fin (cookie invalide/expiré) et la redirection d'onboarding.
+
+**Callback OAuth transformé en redirection HTML plutôt qu'en JSON brut**
+(corrigé directement, sans arbitrage — mécanique, sans ambiguïté de
+conception) : `GET /credentials/oauth/{platform}/callback` est atteint par
+une redirection pleine page du navigateur depuis la plateforme sociale,
+jamais par un appel `fetch` du frontend — renvoyer du JSON aurait affiché un
+blob brut à l'utilisateur. Ajout de `Settings.frontend_base_url`
+(`app/config.py`) et changement de `CredentialResponse` (200) vers
+`RedirectResponse` (303) vers `{frontend_base_url}/settings?oauth_connected={platform}`.
+4 tests backend existants mis à jour (`follow_redirects=False`, la cible de
+redirection n'étant pas montée sur le transport `TestClient`).
+
+**`ArticleResponse` étendue avec `sources` (arbitrage utilisateur)** :
+`12-frontend-web.md#revue-humaine-parcours` (point 3) et l'écran « Détail
+article » exigent explicitement l'affichage des « sources citées », que
+`ArticleResponse` n'exposait jamais depuis le jalon 3. Écart de contrat plus
+consequent que le précédent (changement de schéma OpenAPI, plusieurs formes
+d'implémentation possibles) → soumis à l'utilisateur. Option retenue : un
+champ `sources: list[{id, url, title}]` peuplé par une jointure
+`article_sources` → `monitoring_signals` dans les routes `/articles`
+existantes, pas de nouvel endpoint. Types frontend régénérés en
+conséquence ; tests d'isolation dédiés ajoutés (source d'un article d'un
+autre utilisateur jamais retournée).
+
+**`SynchronousJobDispatcher.dispatch()` rendu substituable (arbitrage
+utilisateur)** : en écrivant la suite E2E Playwright, constat que `dispatch()`
+construisait `TavilyWebSearchClient` et `AnthropicLLMClient` en dur, sans
+point de substitution — à la différence de `get_social_publisher_client`,
+`get_llm_key_validator`, `get_secret_store`, `get_oauth_client`, qui basculent
+tous automatiquement sur une doublure dès que `Settings.allows_test_doubles`
+est vrai. Conséquence concrète : même un développeur en `APP_ENV=local` ne
+pouvait pas déclencher un run sans détenir une vraie clé Tavily et une vraie
+clé Anthropic, et Playwright n'avait aucun moyen d'obtenir un article/des
+posts à revoir sans appel réseau réel
+(`17-pratiques-ingenierie.md#interface-llm-mockable`). Deux options
+soumises : rendre `dispatch()` substituable (même patron que le reste du
+projet, corrige aussi l'ergonomie de dev local) vs. semer directement les
+tables `Run`/`Article`/`SocialPost` en base sans jamais exécuter le vrai
+pipeline. Retenu : le premier — `app/services/dispatch_fixtures.py` ajoute
+`get_run_search_client`/`get_run_provider_resolver`, deux dépendances
+FastAPI qui basculent sur une doublure hors production, avec des complétions
+LLM programmées dans l'ordre exact des appels d'un run neuf (proposition
+d'angles, article, LinkedIn, Twitter — l'URL citée par l'article correspond
+au premier résultat de recherche canonique, pour que `article_sources` soit
+peuplée comme en production). `SynchronousJobDispatcher` reçoit désormais
+`search_client`/`resolve_provider` en champs, plus jamais construits en dur.
+Comportement de production inchangé (`get_job_dispatcher` sert toujours les
+implémentations réelles hors `allows_test_doubles`) ; suite pytest existante
+non affectée (`RecordingJobDispatcher` remplace `get_job_dispatcher` en bloc
+dans `tests/conftest.py`, ses sous-dépendances ne sont jamais résolues).
+
+**Suite E2E Playwright** (`frontend/playwright.config.ts`,
+`frontend/e2e/`) : les 3 parcours critiques tournent contre un backend et un
+frontend réels, tous deux démarrés par Playwright (`webServer`), jamais
+contre un mock HTTP — la base `app_e2e` est réinitialisée (drop/create/migrate)
+**dans la même commande shell** que `uvicorn`, pas dans un `globalSetup`
+séparé, pour éliminer toute course entre réinitialisation et premier appel
+accepté par le serveur (`backend/scripts/reset_e2e_database.py`). Les
+préconditions (compte, thématique, credentials, déclenchement de run) sont
+seedées par appels API directs (`e2e/support/api.ts`, via `context.request`
+pour partager le cookie de session avec les pages du test) — seuls les
+parcours eux-mêmes (onboarding, séquence de revue, publication) sont pilotés
+par l'interface, cohérent avec le principe « pas un test par écran ».
+
+**CI étendue** (`.github/workflows/ci.yml`) : job `frontend` (lint,
+format:check, typecheck, build — précédés d'une régénération des types
+depuis le contrat OpenAPI, pour que `typecheck` échoue si le contrat backend
+a bougé sans que le frontend suive) et job `e2e` (service PostgreSQL, les
+deux toolchains, `npx playwright install --with-deps chromium`,
+`npm run test:e2e`, rapport publié en artefact en cas d'échec).
+
+**Audit de sécurité (`security-auditor`, obligatoire — premier jalon exposant
+une surface frontend complète, et premier point de substitution nouveau sur
+un chemin de production depuis le jalon 9) : 0 critique, 4 importants,
+7 mineurs. 6 corrigés avant de considérer le jalon terminé, 5 assumés et
+documentés ci-dessous (2 importants, 3 mineurs) :**
+
+1. **Open redirect via `?next=` après connexion (important, corrigé).**
+   `(auth)/login/page.tsx` redirigeait vers `searchParams.get("next")` sans
+   validation — `?next=https://evil.tld` renvoyait l'utilisateur chez un
+   attaquant juste après une authentification réussie sur le domaine
+   légitime. Corrigé par `safeInternalPath()` (`lib/utils.ts`) : seul un
+   chemin commençant par `/` et jamais par `//` ni `/\` (écritures
+   protocole-relatives) est accepté, sinon repli sur `/`.
+2. **`Settings.app_env` par défaut `"local"` : les doublures de
+   développement basculaient *fail open* sur une variable oubliée
+   (important, corrigé).** Le défaut permissif préexistait, mais ce jalon en
+   élargit la portée : le nouveau point de substitution de `dispatch()`
+   (constat 4 plus haut) en dépend aussi désormais — un déploiement qui
+   oublie `APP_ENV` servirait silencieusement des articles entièrement
+   fictifs plutôt que de vrais appels LLM, sans aucune erreur visible.
+   Défaut retiré (`app/config.py`), `APP_ENV` documentée comme obligatoire
+   dans `.env.example`.
+3. **Interpolation non échappée du nom de base dans le DDL de
+   `reset_e2e_database.py` (mineur, corrigé).** Le garde-fou `endswith("_e2e")`
+   n'empêchait pas un nom contenant un guillemet double de sortir de
+   l'identifiant SQL. Un identifiant ne pouvant pas être paramétré,
+   remplacé par une validation stricte par motif fermé
+   (`^[a-zA-Z_][a-zA-Z0-9_]*_e2e$`) avant toute interpolation.
+4. **`JWT_SECRET` de CI publiquement connu, absent de
+   `FORBIDDEN_JWT_SECRETS` (mineur, corrigé).** Incohérence avec les deux
+   valeurs de `.env.example`, déjà bloquées par ce garde-fou. L'ancienne
+   valeur ajoutée à `FORBIDDEN_JWT_SECRETS` (elle est désormais publique via
+   l'historique Git, au même titre que les deux autres) ; `.github/workflows/ci.yml`
+   migré vers une nouvelle valeur pour ne pas se bloquer lui-même.
+5. **Clé API LLM non effacée de l'état du composant d'onboarding après
+   création du credential (mineur, corrigé).** `onboarding/page.tsx`
+   n'appelait pas `setApiKey("")` en cas de succès, contrairement à
+   `settings/page.tsx`. Aucun secret ne revenait de l'API ni n'était mis en
+   cache — hygiène, pas une fuite exploitable — corrigé par symétrie avec
+   `settings/page.tsx`.
+6. **Aucun en-tête de sécurité servi par le frontend (mineur, corrigé
+   partiellement).** `next.config.ts` ajoute désormais
+   `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+   strict-origin-when-cross-origin` et `X-Frame-Options: DENY`. Une CSP
+   complète est **volontairement remise au jalon de déploiement** : la poser
+   à l'aveugle sur cette stack (styles/fonts inline de Tailwind et Base UI)
+   risquerait de casser l'app silencieusement sans l'audit dédié que ça
+   mérite.
+
+**Points importants non corrigés, assumés et documentés :**
+
+- **`redirect_uri` OAuth dérivé de `request.url_for()`, incompatible avec le
+  proxy same-origin** (`app/routers/credentials.py:_oauth_redirect_uri`).
+  Derrière le proxy, le backend ne connaît que son URL interne
+  (`http://localhost:8000/...`) alors que l'URL réellement atteignable par
+  le navigateur passe par `/api/...` sur l'origine publique. Sans impact
+  aujourd'hui : `StubOAuthClient` (seul client existant, `allows_test_doubles`)
+  ignore complètement `redirect_uri`. Impact réel différé à l'adaptateur OAuth
+  réel (LinkedIn/Twitter), qui n'existe pas encore et arrive au jalon de
+  déploiement — même raisonnement que `frontend_base_url` (ajoutée dans ce
+  jalon pour la redirection de *sortie*) : dériver `redirect_uri` d'une URL
+  publique **configurée**, jamais des en-têtes de la requête, au moment où
+  l'adaptateur réel sera écrit. Corriger l'aiguillage seul sans le
+  fournisseur réel pour le vérifier serait spéculatif.
+- **Quota anonyme mutualisé et IP d'audit inexploitables derrière le proxy
+  same-origin** (`app/middleware.py:_identify`, `request.client.host` vaut
+  l'adresse du process Next pour tout le trafic non authentifié).
+  **Déjà anticipé et documenté avant ce jalon** : le commentaire de
+  `middleware.py` (jalon 3) prévoyait précisément ce scénario derrière le
+  load balancer Scaleway et posait déjà la bonne réserve — configurer
+  `ProxyHeadersMiddleware` avec une liste explicite de proxys de confiance,
+  jamais faire confiance à `X-Forwarded-For` sans elle, sous peine d'une
+  évasion totale pire que le défaut actuel. Nuance apportée par ce jalon :
+  la dégradation était jusqu'ici hypothétique (uniquement derrière le futur
+  load balancer de production) ; le proxy Next same-origin la rend réelle
+  dès le développement et la CI. Toujours assumé pour le jalon de
+  déploiement, où le mécanisme de confiance pourra être conçu et testé
+  contre la vraie topologie réseau — un correctif partiel ici serait, par la
+  propre analyse déjà actée, pire que l'absence de correctif.
+
+**Deux constats mineurs supplémentaires, non corrigés, sans action prévue à
+ce stade** : l'absence d'appel à `POST /auth/refresh` côté frontend (la
+session expire après 15 min malgré un refresh token de 30 jours —
+*fail-closed*, donc dégradation d'usage plutôt que faille, un rafraîchissement
+silencieux touchant l'authentification mériterait sa propre conception plutôt
+qu'un ajout improvisé) ; le fait que le callback OAuth ne s'authentifie que
+sur le `state` sans lien au cookie de session, ce que `SameSite=Strict`
+empêche structurellement de renforcer (risque de rattachement de compte déjà
+présent avant ce jalon, non introduit par lui — tracé ici comme risque
+accepté plutôt que laissé implicite, un écran de confirmation après retour
+sur `/settings` étant le seul renforcement réaliste identifié).
+
+**Action** : 6 correctifs appliqués (open redirect, défaut `app_env`,
+échappement DDL, secret CI, hygiène credential onboarding, en-têtes HTTP de
+base), 2 points importants et 3 points mineurs assumés et documentés
+ci-dessus. Suite de qualité complète rejouée après correctifs (ruff/mypy/pytest
+298 passed ; lint/typecheck/build frontend clean ; suite E2E 4/4). CI
+backend/frontend/E2E en place.
+
+---
+
 ### 2026-08-05 — Jalon 9 : orchestration des jobs
 
 **Déclencheur** : implémentation de `10-orchestration-jobs.md` — le job qui

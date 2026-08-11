@@ -10,13 +10,41 @@ respecte endpoint par endpoint, donc tot ou tard rompu.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
+
+
+class ErrorResponse(BaseModel):
+    """Forme du corps de toute reponse d'erreur — voir la docstring de module.
+
+    Documentee dans le schema OpenAPI (`ERROR_RESPONSES`, injectee sur
+    chaque routeur dans `app/main.py`) plutot que laissee implicite :
+    `17-pratiques-ingenierie.md#dry` impose que les types consommes par le
+    frontend soient generes depuis ce schema, jamais retapes a la main. Sans
+    cette documentation, FastAPI n'aurait documente que la reponse de succes
+    de chaque endpoint (et un 422 par defaut jamais reellement renvoye, cf.
+    `_handle_validation_error` ci-dessous qui retombe toujours sur 400), et
+    le frontend aurait du deviner la forme de toute reponse d'erreur.
+    """
+
+    error_code: str
+    message: str
+
+
+# A fusionner dans chaque `app.include_router(..., responses=ERROR_RESPONSES)`
+# (`app/main.py`) : documente qu'importe quelle route peut repondre une
+# erreur sous cette forme, sans repeter le modele endpoint par endpoint.
+ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    "4XX": {"model": ErrorResponse, "description": "Erreur homogene."},
+    "5XX": {"model": ErrorResponse, "description": "Erreur homogene."},
+}
 
 # Codes par defaut quand l'erreur ne vient pas d'un `ApiError` explicite.
 _DEFAULT_ERROR_CODES = {

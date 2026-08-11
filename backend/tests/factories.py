@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     Article,
+    ArticleSource,
     AuthSession,
     Component,
     CredentialReference,
@@ -219,6 +220,23 @@ def make_article(
     session.add(article)
     session.flush()
     return article
+
+
+def make_article_source(
+    session: Session,
+    *,
+    article: Article,
+    monitoring_signal: MonitoringSignal | None = None,
+) -> ArticleSource:
+    monitoring_signal = monitoring_signal or make_monitoring_signal(
+        session, user_id=article.user_id, run_id=article.run_id
+    )
+    link = ArticleSource(
+        article_id=article.id, monitoring_signal_id=monitoring_signal.id
+    )
+    session.add(link)
+    session.flush()
+    return link
 
 
 def make_social_post(

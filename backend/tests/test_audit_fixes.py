@@ -118,6 +118,7 @@ class TestI7RevocationFailureIsNotSilent:
         client.get(
             "/credentials/oauth/linkedin/callback",
             params={"code": "code", "state": state},
+            follow_redirects=False,
         )
         reference = db_session.scalars(select(CredentialReference)).one()
         # Le secret devient illisible, comme si Secret Manager etait indisponible.
