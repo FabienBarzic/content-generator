@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from fastapi import Depends, FastAPI
 
-from app.errors import register_error_handlers
+from app.errors import ERROR_RESPONSES, register_error_handlers
 from app.middleware import enforce_rate_limit
 from app.routers import (
     account,
@@ -44,17 +44,24 @@ def create_app() -> FastAPI:
     )
 
     register_error_handlers(app)
-    app.include_router(health.router)
-    app.include_router(auth.router)
-    app.include_router(credentials.router)
-    app.include_router(account.router)
-    app.include_router(me.router)
-    app.include_router(editorial_topics.router)
-    app.include_router(runs.router)
-    app.include_router(articles.router)
-    app.include_router(social_posts.router)
-    app.include_router(corrections.router)
-    app.include_router(metrics.router)
+    # `responses=ERROR_RESPONSES` documente sur chaque routeur, plutot qu'une
+    # seule fois au niveau de l'app : FastAPI ne propose pas de parametre
+    # d'erreurs par defaut sur `FastAPI()` lui-meme, seulement sur un routeur
+    # (`app/errors.py`, docstring de `ERROR_RESPONSES`).
+    for router in (
+        health.router,
+        auth.router,
+        credentials.router,
+        account.router,
+        me.router,
+        editorial_topics.router,
+        runs.router,
+        articles.router,
+        social_posts.router,
+        corrections.router,
+        metrics.router,
+    ):
+        app.include_router(router, responses=ERROR_RESPONSES)
 
     return app
 

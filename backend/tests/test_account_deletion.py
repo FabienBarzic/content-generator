@@ -72,6 +72,7 @@ def test_revokes_oauth_tokens_with_the_platform(
     client.get(
         "/credentials/oauth/linkedin/callback",
         params={"code": "code-autorisation", "state": state},
+        follow_redirects=False,
     )
 
     client.request("DELETE", "/me", json={"password": ALICE["password"]})

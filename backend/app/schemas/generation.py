@@ -39,6 +39,22 @@ class ContentStatusOut(StrEnum):
     REJECTED = "rejected"
 
 
+class ArticleSourceOut(BaseModel):
+    """Signal de veille effectivement cite par l'article — jamais le
+    contenu externe brut (`monitoring_signals.summary`), uniquement de quoi
+    l'identifier et y renvoyer (`url`, `title`) : le contenu complet reste
+    du texte non fiable, deja neutralise a l'ingestion
+    (`app/services/monitoring.py`), mais toujours strictement delimite
+    quand il traverse jusqu'a un prompt — un affichage direct au frontend
+    l'expose maintenant tel quel a l'ecran de revue, jamais reinjecte dans
+    un appel LLM ulterieur.
+    """
+
+    id: uuid.UUID
+    url: str
+    title: str
+
+
 class ArticleResponse(BaseModel):
     id: uuid.UUID
     run_id: uuid.UUID
@@ -49,6 +65,13 @@ class ArticleResponse(BaseModel):
     body_markdown: str
     status: ContentStatusOut
     created_at: datetime
+    # `12-frontend-web.md#revue-humaine-parcours` (point 3) et
+    # `#ecrans-principaux` ("Détail article") exigent tous deux l'affichage
+    # des sources citées — absent du contrat initial du jalon 3, ajoute au
+    # jalon 10 pour que le frontend puisse les consommer sans nouvel
+    # endpoint (`17-pratiques-ingenierie.md#dry` : le schema OpenAPI reste
+    # le contrat unique).
+    sources: list[ArticleSourceOut] = []
 
 
 class ArticleListResponse(BaseModel):

@@ -43,19 +43,21 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from typing import Annotated, Protocol
 
 from fastapi import Depends
 
-from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Run, User
 from app.services import orchestration
-from app.services.llm_provider import resolve_llm_provider
+from app.services.dispatch_fixtures import (
+    get_run_provider_resolver,
+    get_run_search_client,
+)
+from app.services.orchestration import LLMProviderResolver
 from app.services.providers import OAuthClient, get_oauth_client
 from app.services.publication_doubles import get_social_publisher_client
-from app.services.search_tavily import TavilyWebSearchClient
+from app.services.search import WebSearchClient
 from app.services.secrets import SecretStore, get_secret_store
 
 logger = logging.getLogger(__name__)
@@ -87,6 +89,8 @@ class SynchronousJobDispatcher:
 
     secret_store: SecretStore
     oauth_client: OAuthClient
+    search_client: WebSearchClient
+    resolve_provider: LLMProviderResolver
     sleep: Callable[[float], None] = time.sleep
 
     def dispatch(self, user_id: uuid.UUID) -> None:
@@ -96,16 +100,11 @@ class SynchronousJobDispatcher:
             if user is None:
                 logger.warning("dispatch: utilisateur %s introuvable.", user_id)
                 return
-            settings = get_settings()
             orchestration.run_weekly_job(
                 session,
                 user,
-                search_client=TavilyWebSearchClient(
-                    api_key=settings.web_search_api_key
-                ),
-                resolve_provider=partial(
-                    resolve_llm_provider, secret_store=self.secret_store
-                ),
+                search_client=self.search_client,
+                resolve_provider=self.resolve_provider,
             )
         finally:
             session.close()
@@ -136,16 +135,25 @@ class SynchronousJobDispatcher:
 def get_job_dispatcher(
     secret_store: Annotated[SecretStore, Depends(get_secret_store)],
     oauth_client: Annotated[OAuthClient, Depends(get_oauth_client)],
+    search_client: Annotated[WebSearchClient, Depends(get_run_search_client)],
+    resolve_provider: Annotated[
+        LLMProviderResolver, Depends(get_run_provider_resolver)
+    ],
 ) -> JobDispatcher:
     """Dependance FastAPI fournissant le dispatcher.
 
-    Construction volontairement legere (aucun appel a
-    `get_social_publisher_client`, resolu seulement dans `resume()`) — voir
-    la docstring de module. Point de substitution unique pour le jalon de
-    deploiement : brancher `ScalewayJobDispatcher` ici suffira, sans toucher
-    aux appelants (`app/routers/runs.py`, `app/routers/articles.py`,
-    `app/routers/social_posts.py`).
+    `search_client`/`resolve_provider` basculent automatiquement sur une
+    doublure hors production (`app/services/dispatch_fixtures.py`) — seuls
+    `secret_store`/`oauth_client` restent toujours les implementations reelles
+    ici, `resume()` etant le seul endroit ou une doublure de publication est
+    construite (voir la docstring de module). Point de substitution unique
+    pour le jalon de deploiement : brancher `ScalewayJobDispatcher` ici
+    suffira, sans toucher aux appelants (`app/routers/runs.py`,
+    `app/routers/articles.py`, `app/routers/social_posts.py`).
     """
     return SynchronousJobDispatcher(
-        secret_store=secret_store, oauth_client=oauth_client
+        secret_store=secret_store,
+        oauth_client=oauth_client,
+        search_client=search_client,
+        resolve_provider=resolve_provider,
     )

@@ -33,6 +33,9 @@ FORBIDDEN_JWT_SECRETS = frozenset(
     {
         "remplacer-par-une-valeur-aleatoire-de-32-octets-minimum",
         "change-me-in-local-dev-only",
+        # `.github/workflows/ci.yml`, job `backend` — publiquement connue au
+        # meme titre que les deux precedentes (audit de securite, jalon 10).
+        "ci-only-not-a-real-secret-at-least-32-bytes-long",
     }
 )
 
@@ -48,8 +51,25 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_env: str = "local"
+    # Aucun defaut : un audit de securite du jalon 10 a signale qu'un defaut
+    # `"local"` faisait echouer *ouvert* toutes les doublures de
+    # developpement (`allows_test_doubles`) des que la variable est absente,
+    # y compris pour le nouveau point de substitution de `dispatch()`
+    # (`app/services/dispatch_fixtures.py`) — un deploiement qui oublie cette
+    # variable servirait alors silencieusement des articles entierement
+    # fictifs a la place de vrais appels LLM, sans aucune erreur visible.
+    app_env: str
     database_url: str
+
+    # --- Frontend (`12-frontend-web.md`) ---
+    # Cible de redirection du callback OAuth (`app/routers/credentials.py`) une
+    # fois l'echange termine : ce endpoint est atteint par une redirection du
+    # navigateur depuis la plateforme sociale, jamais par un appel `fetch` du
+    # frontend, il doit donc renvoyer une redirection HTML vers un ecran
+    # utilisable plutot qu'un corps JSON brut. Necessite de connaitre
+    # l'origine du frontend, absente avant ce jalon (aucun frontend n'existait
+    # pour la recevoir).
+    frontend_base_url: str = "http://localhost:3000"
 
     # --- Authentification (`13-auth-multi-tenant.md#connexion`) ---
     jwt_secret: str
