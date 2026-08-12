@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 from app.main import app
 
@@ -25,6 +26,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_path", help="ex. ../frontend/openapi/schema.json")
     args = parser.parse_args(argv)
+
+    # `frontend/openapi/` est gitignorée (regénérée, jamais committée) —
+    # absente d'un checkout neuf. `open()` ne crée pas les répertoires
+    # parents manquants ; sans ceci, seul un poste de dev l'ayant déjà créée
+    # une fois laissait croire que cette étape fonctionnait partout.
+    Path(args.output_path).parent.mkdir(parents=True, exist_ok=True)
 
     with open(args.output_path, "w", encoding="utf-8") as f:
         json.dump(app.openapi(), f, indent=2, ensure_ascii=False)
