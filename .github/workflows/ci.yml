@@ -79,6 +79,18 @@ jobs:
     name: Frontend
     runs-on: ubuntu-latest
 
+    env:
+      # Necessaires uniquement pour que `Settings()` se construise le temps
+      # de l'export du schema OpenAPI (`generate:api-types`, ci-dessous) —
+      # aucune connexion reelle n'est ouverte, `export_openapi_schema.py` ne
+      # lit que les routes/modeles deja charges en memoire. `APP_ENV` n'a
+      # plus de defaut depuis l'audit de securite du jalon 10
+      # (`app/config.py`), donc doit etre fourni explicitement partout ou
+      # `Settings()` est construit, y compris ici.
+      APP_ENV: ci
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_dev
+      JWT_SECRET: gh-actions-frontend-ephemeral-secret-32-bytes-min-4b2e9c
+
     steps:
       - uses: actions/checkout@v4
 
@@ -155,7 +167,15 @@ jobs:
           --health-retries 10
 
     env:
-      JWT_SECRET: ci-only-not-a-real-secret-at-least-32-bytes-long
+      # `JWT_SECRET`/`APP_ENV`/`DATABASE_URL` : necessaires a l'etape
+      # `generate:api-types` ci-dessous, executee **avant** que Playwright ne
+      # demarre son propre backend avec ses propres valeurs (`webServer` de
+      # `playwright.config.ts`, qui lit `E2E_DATABASE_URL` — nom distinct
+      # volontairement, pour ne jamais confondre le `DATABASE_URL` ambiant de
+      # ce step avec la base dediee que la suite E2E reinitialise).
+      APP_ENV: ci
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_dev
+      JWT_SECRET: gh-actions-e2e-ephemeral-secret-32-bytes-min-7d1a5f
       E2E_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_e2e
 
     steps:
