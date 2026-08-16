@@ -19,6 +19,56 @@ le schéma de données restent alignés au fur et à mesure que les fichiers s'a
 
 ## Entrées
 
+### 2026-08-16 — Retour utilisateur post-jalon 10 : qualité de génération en local
+
+**Déclencheur** : premier test manuel d'un run de génération après le
+merge du jalon 10. Deux remarques : article jugé trop court, sans structure
+imposée ; texte produit sans accents (faute de français).
+
+**Diagnostic** : le texte observé n'était pas produit par le vrai LLM.
+Depuis le jalon 10 (`app/services/dispatch_fixtures.py`), `dispatch()`
+bascule automatiquement sur des doublures dès que `Settings.allows_test_doubles`
+est vrai — vrai pour `local`, `ci` et `test` — donc *tout* run déclenché en
+développement local (LLM **et** recherche web) utilise des données factices,
+jamais un vrai appel. Les accents manquants venaient d'un texte de fixture
+mal saisi (`_CANNED_ARTICLE_BODY` et consorts), sans rapport avec le vrai
+prompt de production (`prompts/article_generation/v1.md`), déjà
+correctement accentué. La brièveté venait du même fichier de fixture, choisi
+volontairement court pour les besoins des tests E2E.
+
+**Décision 1 — deux flags d'échappement indépendants** (arbitrage
+utilisateur) : `Settings.force_real_llm` / `force_real_search`
+(`app/config.py`), tous deux `False` par défaut, tous deux restreints à
+`app_env == "local"` (jamais honorés en `ci`/`test`, même positionnés par
+erreur — préserve `17-pratiques-ingenierie.md#interface-llm-mockable`).
+Deux flags séparés plutôt qu'un seul global : le LLM facture la clé
+personnelle de l'utilisateur à un coût par appel nettement supérieur à celui
+d'une requête de recherche (clé d'infrastructure quasi gratuite,
+`web_search_api_key`) — pas de raison de les coupler.
+
+**Décision 2 — longueur minimale et structure imposée, au niveau du
+prompt** : `03-generation-article.md#contrat-de-sortie` ne spécifie aucune
+contrainte de longueur ni de plan — écart réel, comblé par une nouvelle
+version de prompt (`prompts/article_generation/v2.md`, changelog détaillé
+dans le fichier) plutôt que par une modification du contrat de sortie
+schéma : la longueur et le plan sont des propriétés du **contenu produit**,
+pas de la forme du contrat `articles` — le mécanisme de versionnement de
+prompt (`#cycle-de-vie-des-versions-de-prompt`) est déjà l'endroit prévu
+pour faire évoluer ce type d'exigence. Seedée `is_active = false`
+(migration `0008`), activée manuellement en local via la commande CLI pour
+validation.
+
+**Décision 3 — pas de validation déterministe de longueur en code** :
+envisagée puis écartée. Un rejet programmatique en dessous d'un seuil de
+mots ferait échouer le run (`ArticleParsingError`) après un appel déjà
+facturé, sur un contenu non déterministe dont la qualité — donc la
+pertinence d'un seuil dur — est explicitement hors du périmètre du TDD
+(`17-pratiques-ingenierie.md#perimetre-realiste-du-tdd`) et déjà couverte
+par la revue humaine (`05-revue-humaine.md`), qui reste le filet de
+sécurité voulu par la spec pour ce type de jugement. L'instruction de
+longueur minimale dans le prompt reste donc une consigne, pas une
+contrainte vérifiée.
+
 ### 2026-08-11 — Jalon 10 : frontend web
 
 **Déclencheur** : implémentation de `12-frontend-web.md` — les 11 écrans,
