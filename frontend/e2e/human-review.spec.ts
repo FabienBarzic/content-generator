@@ -15,12 +15,12 @@ import {
  * pas la génération qui la précède.
  *
  * Le titre canon ("Comment les agents IA transforment le quotidien des
- * equipes tech") vient de la complétion LLM programmée dans
+ * équipes tech") vient de la complétion LLM programmée dans
  * `backend/app/services/dispatch_fixtures.py` — déterministe d'un run à
  * l'autre.
  */
 const CANNED_ARTICLE_TITLE =
-  "Comment les agents IA transforment le quotidien des equipes tech";
+  "Comment les agents IA transforment le quotidien des équipes tech";
 
 test("approuver l'article, éditer un post, terminer la séquence de revue", async ({
   page,

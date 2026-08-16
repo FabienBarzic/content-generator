@@ -22,7 +22,7 @@ import {
  * ce test vérifie indirectement en s'assurant du statut « Publié ».
  */
 const CANNED_ARTICLE_TITLE =
-  "Comment les agents IA transforment le quotidien des equipes tech";
+  "Comment les agents IA transforment le quotidien des équipes tech";
 
 test("approuver l'article et ses posts publie sur les plateformes connectées", async ({
   page,

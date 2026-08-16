@@ -147,6 +147,19 @@ class Settings(BaseSettings):
     # --- Generation d'article (`03-generation-article.md`) ---
     article_generation_max_tokens: int = 4096
 
+    # --- Echappement explicite vers les vrais fournisseurs en local ---
+    # `dispatch_fixtures.py` bascule tout `dispatch()` sur des doublures des
+    # que `allows_test_doubles` est vrai — y compris en `local`, ou un
+    # developpeur peut vouloir declencher un vrai appel pour juger de la
+    # qualite reelle d'un article ou d'une recherche. Deux flags independants
+    # (pas un seul global) : le LLM engage un cout par appel nettement plus
+    # eleve que la recherche web et facture la cle personnelle de
+    # l'utilisateur, alors que la recherche utilise une cle d'infrastructure
+    # quasi gratuite — les deux n'ont pas a etre forces ensemble. Desactives
+    # par defaut (fail-closed, meme discipline que `allows_test_doubles`).
+    force_real_llm: bool = False
+    force_real_search: bool = False
+
     # --- Declinaison sociale (`04-declinaison-sociale.md`) ---
     social_post_max_tokens: int = 1024
 
@@ -208,6 +221,25 @@ class Settings(BaseSettings):
         validation de cle API contournee — quatre degradations silencieuses.
         """
         return self.app_env in ENVIRONMENTS_ALLOWING_TEST_DOUBLES
+
+    @property
+    def use_real_llm_in_dispatch(self) -> bool:
+        """Echappement vers le vrai LLM pour `dispatch()`, `local` uniquement.
+
+        Restreint a `app_env == "local"` et non a `allows_test_doubles` au
+        sens large : si la variable etait positionnee par erreur en `ci` ou
+        `test`, aucun appel reel ne doit s'y produire — c'est la contrainte
+        non negociable de
+        `17-pratiques-ingenierie.md#interface-llm-mockable`, qui doit tenir
+        meme sous une mauvaise configuration.
+        """
+        return self.app_env == "local" and self.force_real_llm
+
+    @property
+    def use_real_search_in_dispatch(self) -> bool:
+        """Echappement vers la vraie recherche web pour `dispatch()`, `local`
+        uniquement — meme restriction que `use_real_llm_in_dispatch`."""
+        return self.app_env == "local" and self.force_real_search
 
     @field_validator("database_url")
     @classmethod
